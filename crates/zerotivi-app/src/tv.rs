@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use zerotivi_core::iptv;
 use zerotivi_core::m3u::Entry;
+use zerotivi_core::radio;
 use zerotivi_ui::i18n::{Lang, Str};
 
 use crate::net::{self, Cache, Error, Fetch};
@@ -94,7 +95,7 @@ pub struct Loaded {
 }
 
 enum Cmd {
-    Load { generation: u64, list: iptv::List },
+    Load { generation: u64, list: Request },
     Shutdown,
 }
 
@@ -140,9 +141,19 @@ fn emit(tx: &Sender<Ev>, wake: &Option<OwnedFd>, ev: Ev) -> bool {
     true
 }
 
-fn load_list(fetch: &dyn Fetch, cache: Option<&Cache>, list: &iptv::List) -> Result<Loaded, Reason> {
-    let opts = iptv::Options::for_screen();
-    let (entries, stale) = net::load_iptv_cached(fetch, cache, list, &opts).map_err(|e| Reason::from_error(&e))?;
+/// What the worker is asked for: a TV list of iptv-org or the radio stations of Radio Browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Request {
+    Tv(iptv::List),
+    Radio(radio::Query),
+}
+
+fn load_list(fetch: &dyn Fetch, cache: Option<&Cache>, request: &Request) -> Result<Loaded, Reason> {
+    let loaded = match request {
+        Request::Tv(list) => net::load_iptv_cached(fetch, cache, list, &iptv::Options::for_screen()),
+        Request::Radio(query) => net::load_radio_cached(fetch, cache, query),
+    };
+    let (entries, stale) = loaded.map_err(|e| Reason::from_error(&e))?;
     if entries.is_empty() {
         return Err(Reason::NoChannels);
     }
@@ -224,9 +235,18 @@ impl Tv {
 
     /// Asks for a list (a country or a category). Older requests are superseded.
     pub fn load(&mut self, list: &iptv::List) {
+        self.request(Request::Tv(list.clone()));
+    }
+
+    /// Asks for radio stations (a country or a genre). Older requests are superseded.
+    pub fn load_radio(&mut self, query: &radio::Query) {
+        self.request(Request::Radio(query.clone()));
+    }
+
+    fn request(&mut self, list: Request) {
         self.generation = self.generation.wrapping_add(1);
         self.loading = true;
-        let cmd = Cmd::Load { generation: self.generation, list: list.clone() };
+        let cmd = Cmd::Load { generation: self.generation, list };
         let sent = self.worker.as_ref().is_some_and(|w| w.tx.send(cmd).is_ok());
         if !sent {
             self.dead = true;

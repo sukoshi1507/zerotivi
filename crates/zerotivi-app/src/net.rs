@@ -20,12 +20,16 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use zerotivi_core::retro::Programme;
-use zerotivi_core::{archive, iptv, m3u};
+use zerotivi_core::{archive, iptv, m3u, radio};
 
 /// Longest wait for one transfer, redirects included.
 pub const TIMEOUT_S: u32 = 20;
 /// Largest playlist accepted (a country list is about 60 KiB, a category about 250 KiB; the full index is 3 MiB).
 pub const IPTV_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Largest Radio Browser answer accepted (100 stations are about 100 KiB).
+pub const RADIO_MAX_BYTES: u64 = 1024 * 1024;
+/// How long a Radio Browser answer is kept (stations change slowly, the votes order barely moves).
+pub const RADIO_MAX_AGE_S: u64 = 24 * 3600;
 /// Largest Archive search answer accepted.
 pub const ARCHIVE_SEARCH_MAX_BYTES: u64 = 512 * 1024;
 /// Largest Archive metadata answer accepted.
@@ -465,6 +469,48 @@ pub fn load_iptv_cached(
     };
     let text = String::from_utf8_lossy(&bytes);
     Ok((iptv::tidy(m3u::parse_str(&text), opts), stale))
+}
+
+/// Asks the first Radio Browser host, then the others when it fails. The address given is the first host's.
+struct RadioFailover<'a>(&'a dyn Fetch);
+
+impl Fetch for RadioFailover<'_> {
+    fn get(&self, url: &str, max_bytes: u64, timeout_s: u32) -> Result<Vec<u8>, NetError> {
+        let first = format!("https://{}/", radio::HOSTS[0]);
+        let Some(rest) = url.strip_prefix(&first) else { return self.0.get(url, max_bytes, timeout_s) };
+        let mut last = NetError::Timeout;
+        for host in radio::HOSTS {
+            match self.0.get(&format!("https://{host}/{rest}"), max_bytes, timeout_s) {
+                Ok(bytes) => return Ok(bytes),
+                // The tool is missing: the other hosts will not change that.
+                Err(NetError::NotInstalled) => return Err(NetError::NotInstalled),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+}
+
+/// Fetches (or reads from the cache) the Radio Browser stations of a query. The flag is true when the network failed
+/// and a stale cached copy was used. The cache is keyed by the first host's address, whichever host answered.
+pub fn load_radio_cached(fetch: &dyn Fetch, cache: Option<&Cache>, query: &radio::Query) -> Result<(Vec<m3u::Entry>, bool), Error> {
+    let url = radio::search_url(radio::HOSTS[0], query).ok_or(Error::BadInput)?;
+    let failover = RadioFailover(fetch);
+    let (bytes, stale) = match cache {
+        Some(cache) => {
+            let got = cache.get_or_fetch(&failover, &url, RADIO_MAX_AGE_S, RADIO_MAX_BYTES)?;
+            (got.bytes, got.stale)
+        }
+        None => {
+            let bytes = failover.get(&url, RADIO_MAX_BYTES, TIMEOUT_S)?;
+            if bytes.len() as u64 > RADIO_MAX_BYTES {
+                return Err(NetError::TooBig.into());
+            }
+            (bytes, false)
+        }
+    };
+    let stations = radio::parse_stations(&String::from_utf8_lossy(&bytes)).map_err(Error::BadAnswer)?;
+    Ok((stations, stale))
 }
 
 /// Fetches (or reads from the cache) an iptv-org playlist, parses it and keeps the best streams for `opts`.
@@ -975,5 +1021,30 @@ rtmp://streams.example/delta/live\r\n";
         let stale = load_iptv(&fetch, &cache, &list, &iptv::Options::default()).unwrap();
         assert_eq!(stale[0].name, "One", "the expired copy is used when the network fails");
         assert_eq!(fetch.calls().len(), 2);
+    }
+    #[test]
+    fn radio_asks_the_next_host_when_one_fails_and_caches_under_the_first() {
+        let json = br#"[{"name":"FIP","url_resolved":"https://s.example/fip"}]"#.to_vec();
+        let fetch = FakeFetch::replies([Reply::Error(NetError::Timeout), Reply::Bytes(json)]);
+        let (stations, stale) = load_radio_cached(&fetch, None, &radio::Query::Country("fr".into())).unwrap();
+        assert!(!stale);
+        assert_eq!(stations.len(), 1);
+        let urls: Vec<_> = fetch.calls().into_iter().map(|c| c.url).collect();
+        assert!(urls[0].starts_with("https://all.api.radio-browser.info/json/stations/search?countrycode=FR"));
+        assert!(urls[1].starts_with("https://de1.api.radio-browser.info/json/stations/search?countrycode=FR"));
+        assert_eq!(fetch.calls()[0].max_bytes, RADIO_MAX_BYTES);
+    }
+
+    #[test]
+    fn radio_gives_up_after_every_host_and_stops_at_once_without_curl() {
+        let all = FakeFetch::replies((0..4).map(|_| Reply::Error(NetError::Timeout)));
+        assert!(matches!(load_radio_cached(&all, None, &radio::Query::Tag("jazz".into())), Err(Error::Net(NetError::Timeout))));
+        assert_eq!(all.calls().len(), 4);
+        let none = FakeFetch::replies([Reply::Error(NetError::NotInstalled)]);
+        assert!(matches!(load_radio_cached(&none, None, &radio::Query::Tag("jazz".into())), Err(Error::Net(NetError::NotInstalled))));
+        assert_eq!(none.calls().len(), 1);
+        let junk = FakeFetch::bytes("<html>");
+        assert!(matches!(load_radio_cached(&junk, None, &radio::Query::Tag("jazz".into())), Err(Error::BadAnswer(_))));
+        assert!(matches!(load_radio_cached(&junk, None, &radio::Query::Tag("Jazz!".into())), Err(Error::BadInput)));
     }
 }

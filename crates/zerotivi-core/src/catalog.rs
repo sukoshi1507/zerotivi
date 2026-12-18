@@ -91,6 +91,27 @@ pub const CATEGORIES: &[(&str, Names)] = &[
     ("interactive", ["Interactif", "Interactive", "インタラクティブ", "互动"]),
 ];
 
+/// (Radio Browser tag, names): the genres of the radio list. Tags are the lower-case words the service uses.
+pub const RADIO_TAGS: &[(&str, Names)] = &[
+    ("pop", ["Pop", "Pop", "ポップ", "流行"]),
+    ("rock", ["Rock", "Rock", "ロック", "摇滚"]),
+    ("jazz", ["Jazz", "Jazz", "ジャズ", "爵士"]),
+    ("classical", ["Classique", "Classical", "クラシック", "古典"]),
+    ("electronic", ["Électro", "Electronic", "エレクトロ", "电子"]),
+    ("dance", ["Dance", "Dance", "ダンス", "舞曲"]),
+    ("hiphop", ["Hip-hop", "Hip-hop", "ヒップホップ", "嘻哈"]),
+    ("reggae", ["Reggae", "Reggae", "レゲエ", "雷鬼"]),
+    ("world", ["Musiques du monde", "World", "ワールド", "世界音乐"]),
+    ("oldies", ["Vieux tubes", "Oldies", "オールディーズ", "怀旧"]),
+    ("chillout", ["Détente", "Chillout", "チルアウト", "放松"]),
+    ("news", ["Info", "News", "ニュース", "新闻"]),
+    ("talk", ["Parole", "Talk", "トーク", "谈话"]),
+    ("sports", ["Sport", "Sports", "スポーツ", "体育"]),
+    ("culture", ["Culture", "Culture", "文化", "文化"]),
+    ("kids", ["Enfants", "Kids", "キッズ", "儿童"]),
+    ("religious", ["Religion", "Religious", "宗教", "宗教"]),
+];
+
 /// Names of an item in the language with this index (0 fr, 1 en, 2 ja, 3 zh).
 pub fn name(names: &Names, lang: usize) -> &'static str {
     names[lang.min(3)]
@@ -112,7 +133,7 @@ mod tests {
 
     #[test]
     fn codes_are_unique_valid_file_names_and_every_name_exists() {
-        for table in [COUNTRIES, CATEGORIES] {
+        for table in [COUNTRIES, CATEGORIES, RADIO_TAGS] {
             let mut seen = HashSet::new();
             for (code, names) in table {
                 assert!(seen.insert(*code), "duplicate {code}");
@@ -122,6 +143,9 @@ mod tests {
         for (c, _) in COUNTRIES {
             assert_eq!(c.len(), 2, "{c}");
             assert!(playlist_url(&List::Country((*c).into())).is_some());
+        }
+        for (c, _) in RADIO_TAGS {
+            assert!(crate::radio::search_url("h", &crate::radio::Query::Tag((*c).into())).is_some(), "{c}");
         }
         for (c, _) in CATEGORIES {
             assert!(playlist_url(&List::Category((*c).into())).is_some(), "{c}");

@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use zerotivi_core::catalog;
 use zerotivi_core::iptv;
 use zerotivi_core::m3u::Entry;
+use zerotivi_core::radio;
 use zerotivi_core::retro::{self as retro_core, Schedule};
 use zerotivi_ui::i18n::{tr, Lang, Str};
 use zerotivi_ui::screens::{Picker, PlaybackView, RetroGuide, RetroNext, Status, View, BROWSE_TAB};
@@ -88,6 +89,8 @@ pub enum Intent {
     Answer(bool),
     /// Fetch this iptv-org list for the Browse tab (the app is already marked as loading).
     Load(iptv::List),
+    /// Fetch these Radio Browser stations for the Browse tab (the app is already marked as loading).
+    LoadRadio(radio::Query),
     /// Fetch the Retro schedule of the channel at this index in `Content.retro` (the app is already marked as loading).
     LoadRetro { index: usize, channel: retro_core::Channel },
     /// Enter on a Retro channel: find the address of what is on now (`id`) and play it from `offset` seconds in.
@@ -143,6 +146,10 @@ pub struct App {
     browse: Vec<Entry>,
     /// Which iptv-org list the Browse tab shows (a country, or a category).
     source: iptv::List,
+    /// `R` on the Browse tab: the list holds Radio Browser stations (audio) instead of iptv-org channels.
+    radio_mode: bool,
+    /// Which stations the Browse tab shows in radio mode (a country, or a genre).
+    radio_query: radio::Query,
     /// The Browse list was asked for (it is fetched when the tab is first shown, not at start).
     browse_asked: bool,
     /// The invented sample list of the Favs tab.
@@ -225,6 +232,8 @@ impl App {
             content,
             browse: Vec::new(),
             source: iptv::List::Country(country.to_string()),
+            radio_mode: false,
+            radio_query: radio::Query::Country(country.to_string()),
             browse_asked: false,
             samples: sample_channels(),
             loading: false,
@@ -382,6 +391,7 @@ impl App {
                 self.clamp_selection();
                 self.notice = loaded.stale.then_some(Str::NoticeStale);
             }
+            Err(Reason::NoChannels) if self.radio_mode => self.notice = Some(Str::NoticeNoStations),
             Err(reason) => self.notice = Some(reason.notice()),
         }
         self.dirty = true;
@@ -458,8 +468,30 @@ impl App {
         if !self.browse_asked {
             self.browse_asked = true;
             self.loading = true;
-            self.intent = Some(Intent::Load(self.source.clone()));
+            self.intent = Some(self.browse_intent());
         }
+    }
+
+    /// The request for what the Browse tab is set to show.
+    fn browse_intent(&self) -> Intent {
+        if self.radio_mode {
+            Intent::LoadRadio(self.radio_query.clone())
+        } else {
+            Intent::Load(self.source.clone())
+        }
+    }
+
+    /// `R`: the Browse tab shows radio stations, or TV channels again. The other list is asked for again (the disk
+    /// cache answers when it is fresh).
+    fn toggle_radio(&mut self) {
+        self.radio_mode = !self.radio_mode;
+        self.browse_asked = true;
+        self.browse.clear();
+        self.selected[Tab::Browse.index()] = 0;
+        self.notice = None;
+        self.loading = true;
+        self.intent = Some(self.browse_intent());
+        self.dirty = true;
     }
 
     /// Asks for the selected Retro channel's schedule when it is not known yet. Only one channel is ever asked.
@@ -549,11 +581,22 @@ impl App {
 
     fn open_picker(&mut self, kind: PickKind) {
         let lang = self.lang as usize;
-        let current = match (kind, &self.source) {
-            (PickKind::Country, iptv::List::Country(c)) | (PickKind::Category, iptv::List::Category(c)) => Some(c.as_str()),
-            _ => None,
+        let current = if self.radio_mode {
+            match (kind, &self.radio_query) {
+                (PickKind::Country, radio::Query::Country(c)) | (PickKind::Category, radio::Query::Tag(c)) => Some(c.as_str()),
+                _ => None,
+            }
+        } else {
+            match (kind, &self.source) {
+                (PickKind::Country, iptv::List::Country(c)) | (PickKind::Category, iptv::List::Category(c)) => Some(c.as_str()),
+                _ => None,
+            }
         };
-        let items = if kind == PickKind::Country { catalog::COUNTRIES } else { catalog::CATEGORIES };
+        let items = match (kind, self.radio_mode) {
+            (PickKind::Country, _) => catalog::COUNTRIES,
+            (PickKind::Category, false) => catalog::CATEGORIES,
+            (PickKind::Category, true) => catalog::RADIO_TAGS,
+        };
         let selected = current.and_then(|c| items.iter().position(|(code, _)| *code == c)).unwrap_or(0);
         self.picker = Some(PickerState {
             kind,
@@ -574,15 +617,19 @@ impl App {
             Key::Esc => self.picker = None,
             Key::Enter => {
                 let code = p.codes[p.selected].to_string();
-                let list = if p.kind == PickKind::Country { iptv::List::Country(code) } else { iptv::List::Category(code) };
+                let country = p.kind == PickKind::Country;
                 self.picker = None;
-                self.source = list.clone();
+                if self.radio_mode {
+                    self.radio_query = if country { radio::Query::Country(code) } else { radio::Query::Tag(code) };
+                } else {
+                    self.source = if country { iptv::List::Country(code) } else { iptv::List::Category(code) };
+                }
                 self.browse_asked = true;
                 self.browse.clear();
                 self.selected[Tab::Browse.index()] = 0;
                 self.notice = None;
                 self.loading = true;
-                self.intent = Some(Intent::Load(list));
+                self.intent = Some(self.browse_intent());
             }
             _ => return,
         }
@@ -630,6 +677,7 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Key::Char('r' | 'R') if browse => self.toggle_radio(),
             Key::Char('p' | 'P') if browse => self.open_picker(PickKind::Country),
             Key::Char('g' | 'G') if browse => self.open_picker(PickKind::Category),
             Key::Esc => {
@@ -650,7 +698,8 @@ impl App {
                     if let Some(e) = self.current_list().get(self.selected()).cloned() {
                         if !e.url.trim().is_empty() {
                             let name = pick_label(&e);
-                            let audio_only = self.tab == Tab::Radio || player::looks_audio_only(&e.url);
+                            let audio_only =
+                                self.tab == Tab::Radio || (self.tab == Tab::Browse && self.radio_mode) || player::looks_audio_only(&e.url);
                             self.playback = Some(Playback { name: name.clone(), state: PlayerState::Starting, frame: None });
                             self.intent = Some(Intent::Play { name, url: e.url, audio_only });
                             self.dirty = true;
@@ -1029,6 +1078,53 @@ mod tests {
         // Reopened, it sits on the new choice.
         a.on_key(Key::Char('p'));
         assert_eq!(a.view().picker.unwrap().selected, 1);
+    }
+
+    #[test]
+    fn r_switches_the_browse_tab_to_radio_stations_and_back() {
+        let mut a = app();
+        go_to_browse(&mut a);
+        a.take_intent();
+        a.apply_load(Ok(Loaded { entries: vec![entry("Some TV")], stale: false }));
+        a.on_key(Key::Char('r'));
+        assert_eq!(a.take_intent(), Some(Intent::LoadRadio(radio::Query::Country("fr".into()))));
+        assert!(a.view().list.is_empty(), "the TV list is dropped while the stations load");
+        assert!(a.view().loading);
+        a.apply_load(Ok(Loaded { entries: vec![entry("Some Radio")], stale: false }));
+        // Enter plays a station without video.
+        a.on_key(Key::Enter);
+        assert!(matches!(a.take_intent(), Some(Intent::Play { audio_only: true, .. })));
+        a.on_key(Key::Esc);
+        a.take_intent();
+        // The genre picker offers the radio genres and asks for stations, not for a TV category.
+        a.on_key(Key::Char('g'));
+        let pk = a.view().picker.expect("open");
+        assert_eq!(pk.items[2], "Jazz");
+        a.on_key(Key::Down);
+        a.on_key(Key::Down);
+        a.on_key(Key::Enter);
+        assert_eq!(a.take_intent(), Some(Intent::LoadRadio(radio::Query::Tag("jazz".into()))));
+        a.on_key(Key::Char('p'));
+        a.on_key(Key::Down);
+        a.on_key(Key::Enter);
+        assert_eq!(a.take_intent(), Some(Intent::LoadRadio(radio::Query::Country("be".into()))));
+        // An empty answer says stations, not channels.
+        a.apply_load(Err(Reason::NoChannels));
+        assert_eq!(a.view().notice, Some(Str::NoticeNoStations));
+        // Back to TV: the TV country is the one before, untouched by the radio choices.
+        a.on_key(Key::Char('R'));
+        assert_eq!(a.take_intent(), Some(Intent::Load(iptv::List::Country("fr".into()))));
+        a.apply_load(Ok(Loaded { entries: vec![entry("Some TV")], stale: false }));
+        a.on_key(Key::Enter);
+        assert!(matches!(a.take_intent(), Some(Intent::Play { audio_only: false, .. })));
+    }
+
+    #[test]
+    fn r_does_nothing_outside_the_browse_tab() {
+        let mut a = app();
+        a.on_key(Key::Char('r'));
+        assert_eq!(a.take_intent(), None);
+        assert_eq!(a.tab, Tab::Tv);
     }
 
     #[test]

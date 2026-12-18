@@ -275,6 +275,10 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                     }
                     tv.load(&list);
                 }
+                Intent::LoadRadio(query) => {
+                    eprintln!("zerotivi {}: Browse radio stations: {query:?}", t());
+                    tv.load_radio(&query);
+                }
                 Intent::LoadRetro { index, channel } => {
                     eprintln!("zerotivi {}: Retro channel #{index}: {}", t(), channel.name);
                     retro.load(index, &channel);

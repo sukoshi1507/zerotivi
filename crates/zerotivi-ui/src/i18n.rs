@@ -73,6 +73,8 @@ strings! {
     NoticeNoNetwork: "Réseau indisponible", "Network unavailable", "ネットワークに接続できません", "网络不可用";
     NoticeCurlMissing: "curl introuvable", "curl not found", "curl が見つかりません", "找不到 curl";
     NoticeNoChannels: "Aucune chaîne iptv-org", "No iptv-org channels", "iptv-org のチャンネルなし", "没有 iptv-org 频道";
+    NoticeNoStations: "Aucune station", "No stations", "局なし", "没有电台";
+    HintRadio: "radio", "radio", "ラジオ", "电台";
     NoticeStale: "Liste en cache (hors ligne)", "Cached list (offline)", "キャッシュのリスト（オフライン）", "缓存列表（离线）";
     HintCountry: "pays", "country", "国", "国家";
     HintGenre: "genre", "genre", "ジャンル", "类别";

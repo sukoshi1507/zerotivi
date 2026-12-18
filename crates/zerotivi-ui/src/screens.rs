@@ -310,7 +310,8 @@ pub const BROWSE_TAB: usize = 3;
 pub fn footer_hints(lang: Lang, tab: usize) -> Vec<(&'static str, &'static str)> {
     if tab == BROWSE_TAB {
         vec![
-            ("↑↓", tr(lang, Str::HintMove)),
+            ("↑↓", ""),
+            ("R", tr(lang, Str::HintRadio)),
             ("P", tr(lang, Str::HintCountry)),
             ("G", tr(lang, Str::HintGenre)),
             ("E", tr(lang, Str::HintExt)),

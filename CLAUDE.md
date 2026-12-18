@@ -30,7 +30,8 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
 - `crates/zerotivi-app/src/net.rs`: bounded `curl`, disk cache, loaders for iptv-org and the Archive; tested with a fake runner only (the real
   `curl` and the servers are **not tried**). `load_iptv_cached` (used by the TV tab) also reports a stale cached copy
   and works without a cache.
-- Not written yet: Radio Browser, a language picker, favourites, a demoscene view during radio, a cleaned channel list (about half of `data/channels.m3u` is dead or geo-blocked). Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
+- Browse tab, `R`: Radio Browser stations (`zerotivi_core::radio`, `net::load_radio_cached` with host failover, same worker as iptv-org in `tv.rs`; `P` country, `G` genre from `catalog::RADIO_TAGS`). Written 2026-12-18, rev11 checked by the owner on the device ("tout se passe bien"; which stations and genres were tried was not said).
+- Not written yet: a language picker, favourites, a demoscene view during radio, a cleaned channel list (about half of `data/channels.m3u` is dead or geo-blocked). Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
 - `docs/SPEC.md` is in French; it is the reverse-engineering notes and the design, not a promise.
 
 ## Commands

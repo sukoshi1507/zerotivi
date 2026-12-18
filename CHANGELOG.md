@@ -7,6 +7,9 @@ Work in progress, not released: the app only shows its home screen and there is 
 - `zerotivi-ext`: service that owns the external 320x240 SPI screen of the flip-up display kit and shows the frames
   ZeroTivi sends on a unix socket. Checked on a CardputerZero: test bands, full-screen colours, a static bar, a moving bar
   at 35 full frames a second (idle built-in screen) and a picture sent in strips of 8 rows.
+- Browse tab: `R` switches between iptv-org TV channels and Radio Browser stations (most voted working stations of a country
+  or of a genre, 100 at most, `P` and `G` pick them, the answer is cached for a day and the four service hosts are tried in turn).
+  Enter plays a station as audio. Tested with fakes and against the real answer's format; checked on the device by the owner (rev11).
 - `zerotivi-proto`: wire protocol and client of that service, with two bring-up tools (`ext_diag`, `ext_demo`).
 - `zerotivi-ui` and `zerotivi-app`: the common layer of the family (canvas, font, widgets, `gh0st.rs`, framebuffer, keys) and a
   home screen with the tabs TV / Retro / Radio / Browse / Favs and a sample list, in French, English, Japanese and Chinese.
