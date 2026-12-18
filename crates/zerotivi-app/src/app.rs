@@ -9,7 +9,7 @@ use zerotivi_core::catalog;
 use zerotivi_core::iptv;
 use zerotivi_core::m3u::Entry;
 use zerotivi_core::retro::{self as retro_core, Schedule};
-use zerotivi_ui::i18n::{Lang, Str};
+use zerotivi_ui::i18n::{tr, Lang, Str};
 use zerotivi_ui::screens::{Picker, PlaybackView, RetroGuide, RetroNext, Status, View, BROWSE_TAB};
 
 use crate::content::Content;
@@ -119,6 +119,16 @@ struct PickerState {
     selected: usize,
 }
 
+/// The programmes of a Retro channel, opened with Enter: what is on now first, then what follows.
+struct RetroList {
+    channel: usize,
+    title: String,
+    items: Vec<String>,
+    /// (id, name, seconds to skip) of each row.
+    entries: Vec<(String, String, u32)>,
+    selected: usize,
+}
+
 pub struct App {
     pub lang: Lang,
     pub want_quit: bool,
@@ -145,6 +155,7 @@ pub struct App {
     /// The current playback session, if any; the main loop mirrors the player's state and frames here.
     playback: Option<Playback>,
     picker: Option<PickerState>,
+    retro_list: Option<RetroList>,
     status: Status,
     intent: Option<Intent>,
     dirty: bool,
@@ -166,6 +177,19 @@ fn system_now() -> i64 {
 }
 
 const RETRO_NEXT: usize = 3;
+/// The programme list shows what is on now and what follows in the next 24 hours, at most this many rows.
+const RETRO_LIST_HORIZON_S: i64 = 24 * 3600;
+const RETRO_LIST_MAX: usize = 60;
+
+/// "+23m" or "+1h05": when a programme starts, from now.
+fn in_label(secs: i64) -> String {
+    let m = secs.max(0) / 60;
+    if m < 60 {
+        format!("+{m}m")
+    } else {
+        format!("+{}h{:02}", m / 60, m % 60)
+    }
+}
 const RETRO_HORIZON_S: i64 = 24 * 3600;
 
 /// What is on `schedule` at `now` and the next titles (at most `RETRO_NEXT`), from the core clock functions.
@@ -208,6 +232,7 @@ impl App {
             pick: None,
             playback: None,
             picker: None,
+            retro_list: None,
             status: Status::None,
             intent: None,
             dirty: true,
@@ -239,11 +264,15 @@ impl App {
             empty: if retro { Str::NoRetro } else { Str::NoChannels },
             notice: if browse { self.notice } else { None },
             pick: self.pick.as_deref(),
-            picker: self.picker.as_ref().map(|p| Picker {
-                title: if p.kind == PickKind::Country { Str::PickCountry } else { Str::PickCategory },
-                items: &p.names,
-                selected: p.selected,
-            }),
+            picker: match (&self.picker, &self.retro_list) {
+                (Some(p), _) => Some(Picker {
+                    title: tr(self.lang, if p.kind == PickKind::Country { Str::PickCountry } else { Str::PickCategory }),
+                    items: &p.names,
+                    selected: p.selected,
+                }),
+                (None, Some(l)) => Some(Picker { title: &l.title, items: &l.items, selected: l.selected }),
+                (None, None) => None,
+            },
             retro: if retro { self.retro_guide() } else { None },
             retro_loading: retro && self.retro_pending == Some(selected),
             retro_notice: if retro { self.retro_notice() } else { None },
@@ -312,6 +341,11 @@ impl App {
             Err(reason) => self.retro_error = Some((index, reason.notice())),
         }
         self.dirty = true;
+    }
+
+    /// True once a picture of the current playback has arrived.
+    pub fn has_frame(&self) -> bool {
+        self.playback.as_ref().is_some_and(|pb| pb.frame.is_some())
     }
 
     /// True while a playback session is on screen (even if it failed: Esc returns to the list).
@@ -448,16 +482,45 @@ impl App {
         self.intent = Some(Intent::LoadRetro { index, channel });
     }
 
-    /// Enter on the Retro tab: what is on the selected channel now, from the schedule once it is known.
-    fn play_retro(&mut self) {
-        let index = self.selected();
-        let Some(schedule) = self.retro_schedules.get(&index) else { return };
-        let slot = schedule.at((self.clock)());
-        let prog = schedule.programme(slot.index);
-        let (id, name) = (prog.id.clone(), prog.title.clone());
+    /// Enter on the Retro tab: opens the programme list of the selected channel (the one on now first), once its
+    /// schedule is known.
+    fn open_retro_list(&mut self) {
+        let channel = self.selected();
+        let Some(schedule) = self.retro_schedules.get(&channel) else { return };
+        let now = (self.clock)();
+        let slots = schedule.upcoming(now, RETRO_LIST_HORIZON_S, RETRO_LIST_MAX);
+        let (mut items, mut entries) = (Vec::new(), Vec::new());
+        for slot in &slots {
+            let prog = schedule.programme(slot.index);
+            let label =
+                if slot.start <= now { format!("> {}", prog.title) } else { format!("{} {}", in_label(slot.start - now), prog.title) };
+            items.push(label);
+            // What is on now starts where the clock says; the others from their beginning.
+            let skip = if slot.start <= now { slot.offset } else { 0 };
+            entries.push((prog.id.clone(), prog.title.clone(), skip));
+        }
+        let title = self.content.retro.get(channel).map(|e| e.name.clone()).unwrap_or_default();
         self.retro_open = false;
-        self.playback = Some(Playback { name: name.clone(), state: PlayerState::Starting, frame: None });
-        self.intent = Some(Intent::PlayRetro { index, id, name, offset: slot.offset });
+        self.retro_list = Some(RetroList { channel, title, items, entries, selected: 0 });
+        self.dirty = true;
+    }
+
+    fn on_retro_list_key(&mut self, key: Key) {
+        let key = self.direction(key);
+        let Some(l) = self.retro_list.as_mut() else { return };
+        match key {
+            Key::Up => l.selected = (l.selected + l.items.len() - 1) % l.items.len(),
+            Key::Down => l.selected = (l.selected + 1) % l.items.len(),
+            Key::Esc => self.retro_list = None,
+            Key::Enter => {
+                let (id, name, offset) = l.entries[l.selected].clone();
+                let index = l.channel;
+                self.retro_list = None;
+                self.playback = Some(Playback { name: name.clone(), state: PlayerState::Starting, frame: None });
+                self.intent = Some(Intent::PlayRetro { index, id, name, offset });
+            }
+            _ => return,
+        }
         self.dirty = true;
     }
 
@@ -542,6 +605,10 @@ impl App {
             self.on_picker_key(key);
             return;
         }
+        if self.retro_list.is_some() {
+            self.on_retro_list_key(key);
+            return;
+        }
         // While a playback is on screen only Esc counts: it stops playback and does not quit the app.
         if self.playback.is_some() {
             if key == Key::Esc {
@@ -590,8 +657,8 @@ impl App {
                         }
                     }
                 }
-                // Retro: Enter plays what is on now (the address is looked up first, `I` opens the schedule panel).
-                Tab::Retro => self.play_retro(),
+                // Retro: Enter opens the channel's programme list (`I` opens the now/next panel).
+                Tab::Retro => self.open_retro_list(),
                 // Favs keeps the invented samples: Enter only shows the picked name and quality.
                 Tab::Favs => {
                     if let Some(label) = self.current_list().get(self.selected()).map(pick_label) {
@@ -934,7 +1001,7 @@ mod tests {
         a.apply_load(Ok(Loaded { entries: vec![entry("One")], stale: false }));
         a.on_key(Key::Char('P'));
         let pk = a.view().picker.expect("open");
-        assert_eq!(pk.title, Str::PickCountry);
+        assert_eq!(pk.title, tr(Lang::Fr, Str::PickCountry));
         assert_eq!(pk.selected, 0, "France is first");
         assert_eq!(pk.items[0], "France");
         // Only moving, choosing and leaving count while it is open.
@@ -971,7 +1038,7 @@ mod tests {
         a.take_intent();
         a.on_key(Key::Char('g'));
         let pk = a.view().picker.expect("open");
-        assert_eq!(pk.title, Str::PickCategory);
+        assert_eq!(pk.title, tr(Lang::Ja, Str::PickCategory));
         assert_eq!(pk.items[1], "ニュース");
         a.on_key(Key::Down);
         a.on_key(Key::Enter);
@@ -1007,33 +1074,45 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_retro_plays_what_is_on_now_from_the_right_offset_and_i_opens_the_panel() {
+    fn enter_on_a_retro_channel_lists_its_programmes_and_enter_on_one_plays_it() {
         let (_, clock) = fake_clock(retro_core::EPOCH + 70);
         let mut a = App::with_clock(Lang::En, Settings::default().arrows, retro_content(), "fr", clock);
         a.on_key(Key::Tab);
         a.take_intent();
         a.on_key(Key::Enter);
-        assert_eq!(a.take_intent(), None, "nothing to play before the schedule is known");
-        a.apply_retro(RetroAnswer { index: 0, result: Ok(schedule(&[("One", 60), ("Two", 120)])) });
-        a.on_key(Key::Char('i'));
-        assert!(a.view().retro_open);
+        assert!(a.view().picker.is_none(), "no schedule yet: nothing to list");
+        a.apply_retro(RetroAnswer { index: 0, result: Ok(schedule(&[("One", 60), ("Two", 120), ("Three", 600)])) });
         a.on_key(Key::Enter);
-        // 70 s after the start: the second programme, 10 s in.
+        assert_eq!(a.take_intent(), None, "Enter opens the list, it plays nothing yet");
+        let list = a.view().picker.expect("the programme list");
+        assert_eq!(list.title, "Alpha");
+        // 70 s in: "Two" is on (10 s in), then "Three" in 110 s, then the cycle starts again with "One".
+        assert_eq!(&list.items[..3], &["> Two".to_string(), "+1m Three".to_string(), "+11m One".to_string()]);
+        a.on_key(Key::Esc);
+        assert!(a.view().picker.is_none());
+        assert!(!a.want_quit, "Esc closes the list");
+
+        a.on_key(Key::Enter);
+        a.on_key(Key::Down);
+        a.on_key(Key::Enter);
         let intent = a.take_intent();
         let Some(Intent::PlayRetro { index, id, name, offset }) = intent else { panic!("{intent:?}") };
-        assert_eq!((index, id.as_str(), name.as_str(), offset), (0, "two", "Two", 10));
+        assert_eq!((index, id.as_str(), name.as_str(), offset), (0, "three", "Three", 0), "a later programme starts from its beginning");
         assert!(a.is_playing());
-        assert!(!a.view().retro_open);
-        // The address could not be found: back to the list with the reason.
+
+        // What is on now starts where the clock says.
+        a.on_key(Key::Esc);
+        assert_eq!(a.take_intent(), Some(Intent::StopPlayback));
+        a.on_key(Key::Enter);
+        a.on_key(Key::Enter);
+        let intent = a.take_intent();
+        let Some(Intent::PlayRetro { id, offset, .. }) = intent else { panic!("{intent:?}") };
+        assert_eq!((id.as_str(), offset), ("two", 10));
+        // The address could not be found: back to the list of channels with the reason.
         a.retro_play_failed(0, crate::retro::Reason::NoNetwork);
         assert!(!a.is_playing());
         assert_eq!(a.view().retro_notice, Some(Str::NoticeNoNetwork));
-        // Esc during playback stops it and does not quit.
-        a.on_key(Key::Enter);
-        a.take_intent();
-        a.on_key(Key::Esc);
-        assert_eq!(a.take_intent(), Some(Intent::StopPlayback));
-        assert!(!a.want_quit);
+        assert!(!a.has_frame());
     }
 
     #[test]

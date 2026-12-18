@@ -21,6 +21,7 @@ mod net;
 mod player;
 mod retro;
 mod tv;
+mod variant;
 
 use app::{App, Intent};
 use input::{Key, KeyRouter, Keypad, Routed};
@@ -222,7 +223,12 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
     let mut tv = tv::Tv::new(Box::new(net::Curl::new(Arc::clone(&cancel))), cache.clone(), cancel);
     let mut retro = retro::Retro::new(Box::new(net::Curl::new(Arc::clone(&cancel_retro))), cache, cancel_retro);
     let mut player = player::Player::new(Box::new(player::RealSpawn::new("ffmpeg")));
+    let mut variant = variant::Variant::new(Arc::new(AtomicBool::new(false)));
+    // A stream waiting for its master playlist to be read: (video size, address of the playlist).
+    let mut waiting: Option<(Option<player::Size>, String)> = None;
     let mut last_play_state = player::State::Stopped;
+    // A Retro programme started part-way: if it ends before any picture, the file is shorter than the Archive said; try from 0.
+    let mut retry_from_start: Option<player::Request> = None;
     while !app.want_quit && !gh0st::quit_requested() {
         let now = Instant::now();
         app.tick();
@@ -279,12 +285,18 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                     } else {
                         Some(player::Size { width: screens::VIDEO_W as u32, height: screens::VIDEO_H as u32 })
                     };
+                    retry_from_start = None;
                     eprintln!("zerotivi {}: play {name} ({})", t(), if audio_only { "audio" } else { "video" });
                     let audio_device = std::env::var("ZEROTIVI_AUDIO")
                         .ok()
                         .filter(|d| !d.is_empty())
                         .unwrap_or_else(|| player::DEFAULT_AUDIO_DEVICE.into());
-                    player.play(&player::Request { url, video, volume: settings.volume, start_secs: 0, audio_device });
+                    if video.is_some() && variant::is_hls(&url) {
+                        variant.start(&url);
+                        waiting = Some((video, url));
+                    } else {
+                        player.play(&player::Request { url, video, volume: settings.volume, start_secs: 0, audio_device });
+                    }
                 }
                 Intent::PlayRetro { index, id, name, offset } => {
                     eprintln!("zerotivi {}: Retro play {name} (id {id}) from {offset}s", t());
@@ -292,6 +304,8 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                 }
                 Intent::StopPlayback => {
                     eprintln!("zerotivi {}: stop playback", t());
+                    variant.cancel();
+                    waiting = None;
                     player.stop();
                 }
             }
@@ -308,7 +322,30 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                 other => eprintln!("zerotivi {}: playback: {other:?}", t()),
             }
         }
-        if app.is_playing() {
+        if let Some(chosen) = variant.poll() {
+            if let Some((video, url)) = waiting.take() {
+                if app.is_playing() {
+                    if chosen != url {
+                        eprintln!("zerotivi {}: HLS variant chosen: {chosen}", t());
+                    }
+                    let audio_device = std::env::var("ZEROTIVI_AUDIO")
+                        .ok()
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or_else(|| player::DEFAULT_AUDIO_DEVICE.into());
+                    player.play(&player::Request { url: chosen, video, volume: settings.volume, start_secs: 0, audio_device });
+                }
+            }
+        }
+        if app.has_frame() {
+            retry_from_start = None;
+        }
+        if matches!(play_state, player::State::Failed(player::Failure::PipeClosed | player::Failure::StreamEnded)) && app.is_playing() {
+            if let Some(req) = retry_from_start.take() {
+                eprintln!("zerotivi {}: ended before any picture, starting again from 0", t());
+                player.play(&req);
+            }
+        }
+        if app.is_playing() && waiting.is_none() {
             app.set_play_state(play_state);
         }
         if external.tick(now) {
@@ -348,7 +385,9 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                         .ok()
                         .filter(|d| !d.is_empty())
                         .unwrap_or_else(|| player::DEFAULT_AUDIO_DEVICE.into());
-                    player.play(&player::Request { url: r.url, video, volume: settings.volume, start_secs: r.offset, audio_device });
+                    let req = player::Request { url: r.url, video, volume: settings.volume, start_secs: r.offset, audio_device };
+                    retry_from_start = (r.offset > 0).then(|| player::Request { start_secs: 0, ..req.clone() });
+                    player.play(&req);
                 }
                 Ok(_) => {}
                 Err(reason) => {
@@ -373,7 +412,8 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
         let ext_busy = external.busy();
         let tv_busy = tv.loading();
         let retro_busy = retro.loading();
-        let play_busy = player.is_active();
+        let var_busy = variant.pending();
+        let play_busy = player.is_active() || var_busy;
         let ticking = app.clock_ticking();
         if ext_busy || tv_busy || retro_busy || play_busy || ticking {
             // A request is in a worker: include its wake pipe so the answer is handled at once.
@@ -391,7 +431,8 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
             let missing_wake = (ext_busy && ext_wake.is_none())
                 || (tv_busy && tv_wake.is_none())
                 || (retro_busy && retro_wake.is_none())
-                || (play_busy && play_wake.is_none());
+                || (play_busy && play_wake.is_none())
+                || var_busy;
             let poll = if missing_wake { Duration::from_millis(20) } else { Duration::from_millis(200) };
             let poll = external.deadline(now).map_or(poll, |d| d.min(poll));
             gh0st::wait(&fds, poll);

@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod catalog;
+pub mod hls;
 pub mod iptv;
 pub mod m3u;
 pub mod retro;

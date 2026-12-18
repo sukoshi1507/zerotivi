@@ -39,4 +39,9 @@ Work in progress, not released: the app only shows its home screen and there is 
   entries, "Chargement…" / network / curl / no-channels / stale-cache notices, Enter shows name and quality.
   `--demo loading|error` added; `screenshot/{loading,error}_{fr,ja}.png` rendered. Verified by tests with a fake
   `Fetch` only: real `curl`, real iptv-org servers, 5000-row phone feel and the device are NOT checked.
-- Retro: Enter plays what is on the channel now (the Archive address is looked up on the Retro worker, `ffmpeg` starts at the clock's offset with `-ss`); `I` opens the schedule panel. Audio goes to `plughw:CARD=ES8389Audio,DEV=0` (`ZEROTIVI_AUDIO` changes it): ALSA's `default` does not open.
+- Retro: Enter on a channel opens its programme list (what is on now, then what follows in the next 24 h, as `+23m`); Enter on a row
+  plays it (the one on now from the clock's offset, the others from their start; the Archive address is looked up on the Retro worker).
+  If a programme ends before any picture, it is started again from 0 (the Archive's length can be wrong). `I` opens the now/next panel.
+  Audio goes to `plughw:CARD=ES8389Audio,DEV=0` (`ZEROTIVI_AUDIO` changes it): ALSA's `default` does not open.
+- HLS streams: the master playlist is read first and the variant at most 360 lines tall is played (`hls.rs`, `variant.rs`): the 1080p
+  variant decoded at 0.36x real time on the CM0, the 360p one at 1.07x (measured on the device).

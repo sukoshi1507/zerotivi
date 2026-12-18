@@ -46,7 +46,7 @@ pub struct PlaybackView<'a> {
 
 /// A list the user picks one item from (country, category), drawn over the channel list.
 pub struct Picker<'a> {
-    pub title: Str,
+    pub title: &'a str,
     pub items: &'a [String],
     pub selected: usize,
 }
@@ -147,8 +147,9 @@ fn channel_list(p: &mut Painter, view: &View) {
     rows(p, view.selected, list.len(), |i| (list[i].name.as_str(), list[i].group.as_deref()));
 }
 
-fn picker_list(p: &mut Painter, lang: Lang, picker: &Picker) {
-    p.text(tr(lang, picker.title), 9, true, GOLD, INSET + 10, LIST_TOP, None);
+fn picker_list(p: &mut Painter, picker: &Picker) {
+    let title = p.fonts.clip(picker.title, 9, true, INNER_W - 20);
+    p.text(&title, 9, true, GOLD, INSET + 10, LIST_TOP, None);
     // The title takes the first row.
     let items = picker.items;
     let shown = ((FOOT_TOP - LIST_TOP) / ROW_H - 1).max(1) as usize;
@@ -236,7 +237,7 @@ pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
     tab_bar(&mut p, view.lang, view.tab);
     let retro_detail_open = view.picker.is_none() && view.retro_open && view.tab == RETRO_TAB;
     match &view.picker {
-        Some(picker) => picker_list(&mut p, view.lang, picker),
+        Some(picker) => picker_list(&mut p, picker),
         None if retro_detail_open => retro_detail(&mut p, view),
         None => channel_list(&mut p, view),
     }
@@ -610,7 +611,7 @@ https://etoiles.example/live.m3u8
             let plain = render_view(&v);
             for title in [Str::PickCountry, Str::PickCategory] {
                 assert!(fonts.width(tr(lang, title), 9, true) <= INNER_W - 20, "{lang:?}");
-                v.picker = Some(Picker { title, items: &items, selected: 1 });
+                v.picker = Some(Picker { title: tr(lang, title), items: &items, selected: 1 });
                 assert_ne!(render_view(&v), plain, "{lang:?} picker");
             }
         }
@@ -624,7 +625,7 @@ https://etoiles.example/live.m3u8
         let shown = ((FOOT_TOP - LIST_TOP) / ROW_H - 1) as usize;
         for selected in [0usize, shown - 1, shown, 25, 49] {
             let mut v = view(Status::None, Lang::En, 3, 0, &list);
-            v.picker = Some(Picker { title: Str::PickCountry, items: &items, selected });
+            v.picker = Some(Picker { title: tr(Lang::En, Str::PickCountry), items: &items, selected });
             let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
             render(&mut c, &fonts, &v);
             let row = (0..shown).find(|&r| c.get(INSET, LIST_TOP + ROW_H + r as i32 * ROW_H) == Some(ACCENT));
