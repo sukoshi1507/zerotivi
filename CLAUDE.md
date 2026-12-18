@@ -66,7 +66,7 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
   (MIT) keeps its credit in `THIRD_PARTY.md`.
 - Network from the app: an external `curl` with a size and time limit (a static glibc binary resolves names badly on a
   device with another glibc, and an unbounded answer was a finding in `zerotier`), not a home-made HTTP client.
-- Publishing (`czdev publish`, tags, releases) only on the user's explicit decision.
+- Publishing (`czdev publish`, tags, releases) only on the user's explicit decision. Done so far: GitHub release `v0.1.0` (2026-12-18, rev17 `.deb`, private repo) at the owner's request; **not published on the M5 store**, the owner wants to add improvements first (the store entry in `app-builder.json` and `packaging/icon.png` are placeholders).
 
 ## State
 
