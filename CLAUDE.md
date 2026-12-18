@@ -95,7 +95,7 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
 - 2026-12-18 (earlier): the first try started the app from `ssh`: it showed part of the Gh0st launcher and the keys did not reach it. That says
   nothing about the app; the `.deb` is the way to test it. Not tested on a device: the app (framebuffer, keyboard, SIGTERM timing),
   and the points taken for granted: `systemctl --user` and the socket in `$XDG_RUNTIME_DIR` from inside the sandbox. Also not tested: the "busy" answer when ScreenExpansionKit's mirror runs, anything under a real video, the `.deb`, the unit file.
-- Git repository on `main`, no remote: the GitHub repository is the owner's call.
+- Git repository on `main`, remote `origin` = private GitHub repo `sukoshi1507/zerotivi` (created 2026-12-18 at the owner's request). Push only when asked.
 - 2026-12-18: `zerotivi-ui` and `zerotivi-app` were scaffolded by an OpenCode `build` agent from the ZeroJanKenPon layer and then
   re-checked here (fmt, clippy `-D warnings`, doc, 94 tests, the four PNG renders looked at). The agent ran a rustup install of 1.89
   on its own (a network side effect); the MSRV check itself was not re-run here.
