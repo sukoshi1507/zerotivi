@@ -72,7 +72,7 @@ fn main() {
     let demo = args.iter().any(|a| a == "--demo");
     let scene = arg_value(&args, "--demo");
     let status = match scene.as_deref() {
-        None | Some("home" | "loading" | "error" | "picker") => Status::None,
+        None | Some("home" | "loading" | "error" | "picker" | "radio") => Status::None,
         Some("starting") => Status::Starting,
         Some("confirm") => Status::Confirm,
         Some("external") => Status::ExternalOn,
@@ -107,6 +107,13 @@ fn main() {
         Some("error") => {
             app.tab = app::Tab::Browse;
             app.set_notice(Some(Str::NoticeNoNetwork));
+        }
+        Some("radio") => {
+            for key in [Key::Tab, Key::Tab, Key::Enter] {
+                app.on_key(key);
+            }
+            app.set_play_state(player::State::Playing);
+            app.tick_viz(3_000);
         }
         Some("picker") => {
             for key in [Key::Tab, Key::Tab, Key::Tab, Key::Char('p'), Key::Down] {
@@ -237,9 +244,11 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
     let mut last_play_state = player::State::Stopped;
     // A Retro programme started part-way: if it ends before any picture, the file is shorter than the Archive said; try from 0.
     let mut retry_from_start: Option<player::Request> = None;
+    let shell_start = Instant::now();
     while !app.want_quit && !gh0st::quit_requested() {
         let now = Instant::now();
         app.tick();
+        app.tick_viz(u64::try_from(shell_start.elapsed().as_millis()).unwrap_or(u64::MAX));
         match shell.follow(now, &mut keypads, &mut router, Keypad::discover) {
             Some(gh0st::Change::Pause) => {}
             Some(gh0st::Change::Resume) => {
@@ -449,7 +458,13 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                 || (retro_busy && retro_wake.is_none())
                 || (play_busy && play_wake.is_none())
                 || var_busy;
-            let poll = if missing_wake { Duration::from_millis(20) } else { Duration::from_millis(200) };
+            let poll = if missing_wake {
+                Duration::from_millis(20)
+            } else if app.viz_active() {
+                Duration::from_millis(app::VIZ_FRAME_MS)
+            } else {
+                Duration::from_millis(200)
+            };
             let poll = external.deadline(now).map_or(poll, |d| d.min(poll));
             gh0st::wait(&fds, poll);
         } else {

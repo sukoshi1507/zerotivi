@@ -42,6 +42,14 @@ pub struct PlaybackView<'a> {
     pub name: &'a str,
     pub state: Str,
     pub frame: Option<&'a [u8]>,
+    /// Audio only: the visualiser drawn in place of the picture, at this time.
+    pub viz: Option<VizView<'a>>,
+}
+
+/// The visualiser of a radio playback and the time (milliseconds since the app started) it is drawn at.
+pub struct VizView<'a> {
+    pub visualizer: &'a std::cell::RefCell<crate::demo::Visualizer>,
+    pub t_ms: u64,
 }
 
 /// A list the user picks one item from (country, category), drawn over the channel list.
@@ -283,13 +291,23 @@ fn notice_bar(p: &mut Painter, lang: Lang, s: Str) {
 /// name and the player state.
 fn playback(p: &mut Painter, lang: Lang, play: &PlaybackView) {
     p.rect(0, 0, SCREEN_W, SCREEN_H, 0);
-    match play.frame {
-        Some(frame) => p.canvas.put_rgb565(0, 0, VIDEO_W, VIDEO_H, frame),
-        None => p.text_centered(tr(lang, play.state), 12, true, DIM, 0, 0, VIDEO_W, VIDEO_H),
+    let mut effect = None;
+    match (&play.viz, play.frame) {
+        (_, Some(frame)) => p.canvas.put_rgb565(0, 0, VIDEO_W, VIDEO_H, frame),
+        (Some(viz), None) => {
+            let mut v = viz.visualizer.borrow_mut();
+            // The whole screen is drawn; the footer is painted over its bottom after.
+            v.draw(p.canvas, viz.t_ms, crate::demo::fake_level(viz.t_ms));
+            effect = Some(v.effect().name());
+        }
+        (None, None) => p.text_centered(tr(lang, play.state), 12, true, DIM, 0, 0, VIDEO_W, VIDEO_H),
     }
     p.rect(INSET, FOOT_TOP, INNER_W, FOOT_H, BAR);
     p.rect(INSET, FOOT_TOP, INNER_W, 1, BORDER);
-    let text = format!("{} · {}", play.name, tr(lang, play.state));
+    let text = match effect {
+        Some(e) => format!("{} · {} · V {e}", play.name, tr(lang, play.state)),
+        None => format!("{} · {}", play.name, tr(lang, play.state)),
+    };
     let clipped = p.fonts.clip(&text, 9, true, INNER_W - 12);
     p.text_centered(&clipped, 9, true, GOLD, INSET, FOOT_TOP + 1, INNER_W, FOOT_H - 1);
 }

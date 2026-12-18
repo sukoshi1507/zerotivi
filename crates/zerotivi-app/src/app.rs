@@ -10,14 +10,19 @@ use zerotivi_core::iptv;
 use zerotivi_core::m3u::Entry;
 use zerotivi_core::radio;
 use zerotivi_core::retro::{self as retro_core, Schedule};
+use zerotivi_ui::demo::Visualizer;
 use zerotivi_ui::i18n::{tr, Lang, Str};
-use zerotivi_ui::screens::{Picker, PlaybackView, RetroGuide, RetroNext, Status, View, BROWSE_TAB};
+use zerotivi_ui::screens::{Picker, PlaybackView, RetroGuide, RetroNext, Status, View, VizView, BROWSE_TAB};
 
 use crate::content::Content;
 use crate::input::Key;
 use crate::player::{self, State as PlayerState};
 use crate::retro::RetroAnswer;
 use crate::tv::{Loaded, Reason};
+
+/// The visualiser's frame period (about 15 images a second) and how long an effect stays.
+pub const VIZ_FRAME_MS: u64 = 66;
+const VIZ_SWITCH_MS: u64 = 20_000;
 
 /// What marks a favourite as audio only in `favourites.m3u` (its `tvg-id`), for stations that do not look like audio.
 const AUDIO_MARK: &str = "audio";
@@ -87,6 +92,8 @@ pub enum Intent {
 /// The playback shown on top of the list: its name, the player's latest state and latest RGB565LE frame.
 struct Playback {
     name: String,
+    /// Without video: the visualiser is shown in place of a picture.
+    audio_only: bool,
     state: PlayerState,
     frame: Option<Vec<u8>>,
 }
@@ -144,6 +151,10 @@ pub struct App {
     pick: Option<String>,
     /// The current playback session, if any; the main loop mirrors the player's state and frames here.
     playback: Option<Playback>,
+    /// The radio visualiser, the time it is drawn at (ms since the app started) and when its effect last changed.
+    viz: std::cell::RefCell<Visualizer>,
+    viz_ms: u64,
+    viz_switched: u64,
     picker: Option<PickerState>,
     retro_list: Option<RetroList>,
     status: Status,
@@ -224,6 +235,9 @@ impl App {
             notice: None,
             pick: None,
             playback: None,
+            viz: std::cell::RefCell::new(Visualizer::new(0x5eed)),
+            viz_ms: 0,
+            viz_switched: 0,
             picker: None,
             retro_list: None,
             status: Status::None,
@@ -246,7 +260,13 @@ impl App {
         let browse = self.tab == Tab::Browse;
         let retro = self.tab == Tab::Retro;
         let selected = self.selected();
-        let play = self.playback.as_ref().map(|pb| PlaybackView { name: &pb.name, state: pb.state.label(), frame: pb.frame.as_deref() });
+        let play = self.playback.as_ref().map(|pb| PlaybackView {
+            name: &pb.name,
+            state: pb.state.label(),
+            frame: pb.frame.as_deref(),
+            viz: (pb.audio_only && !matches!(pb.state, PlayerState::Failed(_)))
+                .then_some(VizView { visualizer: &self.viz, t_ms: self.viz_ms }),
+        });
         View {
             status: self.status,
             lang: self.lang,
@@ -338,6 +358,25 @@ impl App {
                 }
             }
             Err(reason) => self.retro_error = Some((index, reason.notice())),
+        }
+        self.dirty = true;
+    }
+
+    /// True while the visualiser is on screen: the main loop then wakes about 15 times a second.
+    pub fn viz_active(&self) -> bool {
+        self.playback.as_ref().is_some_and(|pb| pb.audio_only && pb.frame.is_none() && !matches!(pb.state, PlayerState::Failed(_)))
+    }
+
+    /// Moves the visualiser's clock (ms since the app started); it redraws at most every 66 ms and changes effect
+    /// every 20 s.
+    pub fn tick_viz(&mut self, ms: u64) {
+        if !self.viz_active() || ms < self.viz_ms + VIZ_FRAME_MS {
+            return;
+        }
+        self.viz_ms = ms;
+        if ms >= self.viz_switched + VIZ_SWITCH_MS {
+            self.viz_switched = ms;
+            self.viz.borrow_mut().next_effect();
         }
         self.dirty = true;
     }
@@ -569,7 +608,7 @@ impl App {
                 let (id, name, offset) = l.entries[l.selected].clone();
                 let index = l.channel;
                 self.retro_list = None;
-                self.playback = Some(Playback { name: name.clone(), state: PlayerState::Starting, frame: None });
+                self.playback = Some(Playback { name: name.clone(), audio_only: false, state: PlayerState::Starting, frame: None });
                 self.intent = Some(Intent::PlayRetro { index, id, name, offset });
             }
             _ => return,
@@ -683,6 +722,10 @@ impl App {
                 self.playback = None;
                 self.intent = Some(Intent::StopPlayback);
                 self.dirty = true;
+            } else if matches!(key, Key::Char('v' | 'V')) && self.viz_active() {
+                self.viz.borrow_mut().next_effect();
+                self.viz_switched = self.viz_ms;
+                self.dirty = true;
             }
             return;
         }
@@ -721,7 +764,7 @@ impl App {
                         if !e.url.trim().is_empty() {
                             let name = pick_label(&e);
                             let audio_only = self.is_audio(&e) || player::looks_audio_only(&e.url);
-                            self.playback = Some(Playback { name: name.clone(), state: PlayerState::Starting, frame: None });
+                            self.playback = Some(Playback { name: name.clone(), audio_only, state: PlayerState::Starting, frame: None });
                             self.intent = Some(Intent::Play { name, url: e.url, audio_only });
                             self.dirty = true;
                         }
@@ -1001,6 +1044,51 @@ mod tests {
         assert!(a.take_dirty());
         a.on_key(Key::Esc);
         assert!(a.want_quit);
+    }
+
+    #[test]
+    fn a_radio_shows_the_visualiser_which_moves_changes_with_v_and_leaves_with_a_picture_or_a_failure() {
+        let radio = Entry { name: "Radio One".into(), url: "https://radio.example/live".into(), ..Default::default() };
+        let content = Content { radio: vec![radio], tv: vec![entry("A TV")], ..Default::default() };
+        let mut a = App::new(Lang::En, Settings::default().arrows, content, "fr");
+        assert!(!a.viz_active());
+        a.on_key(Key::Tab);
+        a.on_key(Key::Tab);
+        a.on_key(Key::Enter);
+        a.take_intent();
+        assert!(a.viz_active());
+        assert!(a.view().play.unwrap().viz.is_some());
+        // It redraws at its own pace, not on every call.
+        a.take_dirty();
+        a.tick_viz(100);
+        assert!(a.take_dirty());
+        a.tick_viz(120);
+        assert!(!a.take_dirty(), "too soon");
+        a.tick_viz(100 + VIZ_FRAME_MS);
+        assert!(a.take_dirty());
+        // V changes the effect; the effect also changes by itself after 20 s.
+        let first = a.viz.borrow().effect();
+        a.on_key(Key::Char('v'));
+        assert_ne!(a.viz.borrow().effect(), first);
+        let second = a.viz.borrow().effect();
+        a.tick_viz(100 + VIZ_SWITCH_MS + 10_000);
+        assert_ne!(a.viz.borrow().effect(), second);
+        // A failure shows the message, not the visualiser; so does a picture.
+        a.set_play_state(PlayerState::Failed(crate::player::Failure::FfmpegMissing));
+        assert!(!a.viz_active());
+        assert!(a.view().play.unwrap().viz.is_none());
+        a.on_key(Key::Esc);
+        a.take_intent();
+        // A TV channel has no visualiser, and the visualiser's key does nothing there.
+        a.on_key(Key::Left);
+        a.on_key(Key::Left);
+        assert_eq!(a.tab, Tab::Tv);
+        a.on_key(Key::Enter);
+        assert!(!a.viz_active());
+        assert!(a.view().play.unwrap().viz.is_none());
+        let before = a.viz.borrow().effect();
+        a.on_key(Key::Char('v'));
+        assert_eq!(a.viz.borrow().effect(), before);
     }
 
     #[test]
