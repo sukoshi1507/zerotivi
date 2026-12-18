@@ -11,7 +11,9 @@ Work in progress, not released: the app only shows its home screen and there is 
   or of a genre, 100 at most, `P` and `G` pick them, the answer is cached for a day and the four service hosts are tried in turn).
   Enter plays a station as audio. Tested with fakes and against the real answer's format; checked on the device by the owner (rev11).
 - Favourites: `B` adds or removes the selected entry (TV, Radio, Browse, Favs); they are kept in `~/.config/zerotivi/favourites.m3u`
-  (a radio station is marked `tvg-id="audio"` so it stays audio only) and Enter on the Favs tab plays them. Not yet tried on the device.
+  (a radio station is marked `tvg-id="audio"` so it stays audio only) and Enter on the Favs tab plays them. Checked on the device by the owner (rev12).
+- `zerotivi-ui`: `demo` module, a demoscene-style visualiser (plasma, copper bars, stars, tunnel, scope) for the radio; drawing code and
+  tests only, not shown by the app yet.
 - `zerotivi-proto`: wire protocol and client of that service, with two bring-up tools (`ext_diag`, `ext_demo`).
 - `zerotivi-ui` and `zerotivi-app`: the common layer of the family (canvas, font, widgets, `gh0st.rs`, framebuffer, keys) and a
   home screen with the tabs TV / Retro / Radio / Browse / Favs and a sample list, in French, English, Japanese and Chinese.

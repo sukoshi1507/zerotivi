@@ -31,8 +31,9 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
   `curl` and the servers are **not tried**). `load_iptv_cached` (used by the TV tab) also reports a stale cached copy
   and works without a cache.
 - Browse tab, `R`: Radio Browser stations (`zerotivi_core::radio`, `net::load_radio_cached` with host failover, same worker as iptv-org in `tv.rs`; `P` country, `G` genre from `catalog::RADIO_TAGS`). Written 2026-12-18, rev11 checked by the owner on the device ("tout se passe bien"; which stations and genres were tried was not said).
-- Favourites, `B` (not `F`: it is the default Up arrow): `favourites.m3u` in the config folder, `Intent::SaveFavourites`. Written 2026-12-18, **not tried on the device**.
-- Not written yet: a language picker, a demoscene view during radio, a cleaned channel list (about half of `data/channels.m3u` is dead or geo-blocked). Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
+- Favourites, `B` (not `F`: it is the default Up arrow): `favourites.m3u` in the config folder, `Intent::SaveFavourites`. Written 2026-12-18, rev12 checked by the owner on the device ("ça fonctionne").
+- `zerotivi-ui/src/demo.rs`: the demoscene visualiser (plasma, copper bars, stars, tunnel, scope) driven by a made-up pulse; drawing only, **not wired into the radio playback screen yet** and not seen on the device (PNGs: `cargo run -p zerotivi-ui --example demo_png -- DIR`). An OpenCode `build` agent on Mimo via Tor was tried first and produced nothing in 14 minutes; written here instead.
+- Not written yet: a language picker, the visualiser on the playback screen, a cleaned channel list (about half of `data/channels.m3u` is dead or geo-blocked). Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
 - `docs/SPEC.md` is in French; it is the reverse-engineering notes and the design, not a promise.
 
 ## Commands
