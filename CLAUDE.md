@@ -76,7 +76,8 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
 - 2026-12-18, measured with `zerotivi-ext --cycle COUNT OFF_MS` (owner looking): the white external screen comes from switching the 5 V
   back on too soon after cutting it. A pause of 1 s left the panel white (3 cycles out of 3), 3 s and 5 s were fine (3 of 3 each), 10 s
   and 15 s fine. The app now waits for the rest of 5 s (`hardware::MIN_OFF`, `ZEROTIVI_MIN_OFF_MS` to change it) and keeps the time of the
-  last cut in `~/.local/share/zerotivi/ext_off_ms`, so a quit and a quick restart are covered. Not yet re-checked in the app itself.
+  last cut in `~/.local/share/zerotivi/ext_off_ms`, so a quit and a quick restart are covered. Re-checked in the app (rev4, owner looking, 5 quick and slow `E` in a row): no white screen; the log shows waits of 2 to 5 s before the 5 V
+  came back. Known: the UI freezes during that wait and the 1 to 6 s panel start (done in the main loop).
 - Owner, 2026-12-18: quitting the app with the external screen on turns it off; starting it again turns it on again (`output=external`
   is kept when the app leaves). How the app was quit is not known (not tested: SIGTERM in under 3 s).
 - 2026-12-18 (earlier): the first try started the app from `ssh`: it showed part of the Gh0st launcher and the keys did not reach it. That says
