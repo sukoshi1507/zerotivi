@@ -201,22 +201,25 @@ struct VizStats {
     since: Option<Instant>,
     frames: u32,
     draw: Duration,
+    whole: Duration,
     worst: Duration,
 }
 
 impl VizStats {
-    fn add(&mut self, draw: Duration, now: Instant) {
+    fn add(&mut self, draw: Duration, whole: Duration, now: Instant) {
         let since = *self.since.get_or_insert(now);
         self.frames += 1;
         self.draw += draw;
-        self.worst = self.worst.max(draw);
+        self.whole += whole;
+        self.worst = self.worst.max(whole);
         let span = now.duration_since(since);
         if span >= Duration::from_secs(5) {
             eprintln!(
-                "zerotivi {}: visualiser: {:.1} frames/s, draw {:.1} ms on average, {:.1} ms at worst",
+                "zerotivi {}: visualiser: {:.1} frames/s, draw {:.1} ms, draw+show {:.1} ms on average, {:.1} ms at worst",
                 t(),
                 f64::from(self.frames) / span.as_secs_f64(),
                 self.draw.as_secs_f64() * 1000.0 / f64::from(self.frames),
+                self.whole.as_secs_f64() * 1000.0 / f64::from(self.frames),
                 self.worst.as_secs_f64() * 1000.0
             );
             *self = Self::default();
@@ -359,10 +362,8 @@ fn run(mut app: App, mut fonts: Fonts, mut settings: Settings) {
                     };
                     retry_from_start = None;
                     eprintln!("zerotivi {}: play {name} ({})", t(), if audio_only { "audio" } else { "video" });
-                    let audio_device = std::env::var("ZEROTIVI_AUDIO")
-                        .ok()
-                        .filter(|d| !d.is_empty())
-                        .unwrap_or_else(|| player::DEFAULT_AUDIO_DEVICE.into());
+                    let audio_device = player::audio_device();
+                    eprintln!("zerotivi {}: audio output: {audio_device}", t());
                     if video.is_some() && variant::is_hls(&url) {
                         variant.start(&url);
                         waiting = Some((video, url));
@@ -400,10 +401,7 @@ fn run(mut app: App, mut fonts: Fonts, mut settings: Settings) {
                     if chosen != url {
                         eprintln!("zerotivi {}: HLS variant chosen: {chosen}", t());
                     }
-                    let audio_device = std::env::var("ZEROTIVI_AUDIO")
-                        .ok()
-                        .filter(|d| !d.is_empty())
-                        .unwrap_or_else(|| player::DEFAULT_AUDIO_DEVICE.into());
+                    let audio_device = player::audio_device();
                     player.play(&player::Request { url: chosen, video, volume: settings.volume, start_secs: 0, audio_device });
                 }
             }
@@ -453,10 +451,7 @@ fn run(mut app: App, mut fonts: Fonts, mut settings: Settings) {
                 Ok(r) if app.is_playing() => {
                     eprintln!("zerotivi {}: Retro address found, starting at {}s", t(), r.offset);
                     let video = Some(player::Size { width: screens::VIDEO_W as u32, height: screens::VIDEO_H as u32 });
-                    let audio_device = std::env::var("ZEROTIVI_AUDIO")
-                        .ok()
-                        .filter(|d| !d.is_empty())
-                        .unwrap_or_else(|| player::DEFAULT_AUDIO_DEVICE.into());
+                    let audio_device = player::audio_device();
                     let req = player::Request { url: r.url, video, volume: settings.volume, start_secs: r.offset, audio_device };
                     retry_from_start = (r.offset > 0).then(|| player::Request { start_secs: 0, ..req.clone() });
                     player.play(&req);
@@ -476,13 +471,14 @@ fn run(mut app: App, mut fonts: Fonts, mut settings: Settings) {
         if shell.frame(app.take_dirty(), now) {
             let drawn = Instant::now();
             screens::render(&mut canvas, &fonts, &app.view());
-            if app.viz_active() {
-                viz_stats.add(drawn.elapsed(), now);
-            }
+            let draw_time = drawn.elapsed();
             if let Err(e) = framebuffer.present(&canvas) {
                 eprintln!("zerotivi: framebuffer: {e}");
             }
             external.present(&canvas.to_rgb565(), Instant::now());
+            if app.viz_active() {
+                viz_stats.add(draw_time, drawn.elapsed(), now);
+            }
             sync_settings(&mut settings, &external);
         }
         let ext_busy = external.busy();
@@ -512,7 +508,7 @@ fn run(mut app: App, mut fonts: Fonts, mut settings: Settings) {
             let poll = if missing_wake {
                 Duration::from_millis(20)
             } else if app.viz_active() {
-                Duration::from_millis(app::VIZ_FRAME_MS)
+                app.viz_due_in(u64::try_from(shell_start.elapsed().as_millis()).unwrap_or(u64::MAX))
             } else {
                 Duration::from_millis(200)
             };

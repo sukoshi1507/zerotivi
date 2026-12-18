@@ -23,7 +23,11 @@ use zerotivi_ui::i18n::Str;
 
 /// Connect/read timeout given to ffmpeg's protocols, in microseconds.
 pub const RW_TIMEOUT_US: u64 = 15_000_000;
-/// The speaker of the CardputerZero. ALSA's `default` does not open (PipeWire owns it, `ffmpeg` got ENOTSUPP, checked on the device);
+/// The sound server (PipeWire through its PulseAudio socket): the Gh0st OS volume keys (Fn+S) set the volume of its sink, so
+/// playing through it follows them. Used when its socket can be reached.
+pub const PULSE_DEVICE: &str = "pulse";
+
+/// The speaker of the CardputerZero, played to directly (the Gh0st OS volume does not reach it). ALSA's `default` does not open (PipeWire owns it, `ffmpeg` got ENOTSUPP, checked on the device);
 /// `plughw` converts the format and the channel count. `ZEROTIVI_AUDIO` changes it.
 pub const DEFAULT_AUDIO_DEVICE: &str = "plughw:CARD=ES8389Audio,DEV=0";
 
@@ -184,10 +188,29 @@ pub fn build_args(req: &Request) -> Vec<String> {
     args.push("-vn".into());
     args.push("-af".into());
     args.push(volume_filter(req.volume));
-    args.push("-f".into());
-    args.push("alsa".into());
-    args.push(req.audio_device.clone());
+    if req.audio_device == PULSE_DEVICE {
+        for a in ["-f", "pulse", "-stream_name", "ZeroTivi", "default"] {
+            args.push(a.into());
+        }
+    } else {
+        args.push("-f".into());
+        args.push("alsa".into());
+        args.push(req.audio_device.clone());
+    }
     args
+}
+
+/// Where the sound goes: `ZEROTIVI_AUDIO` when set, else the sound server if its socket accepts us (inside the app's sandbox
+/// or not), else the ES8389 card directly.
+pub fn audio_device() -> String {
+    if let Some(d) = std::env::var("ZEROTIVI_AUDIO").ok().filter(|d| !d.is_empty()) {
+        return d;
+    }
+    let socket = std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::Path::new(&d).join("pulse/native"));
+    match socket {
+        Some(path) if std::os::unix::net::UnixStream::connect(&path).is_ok() => PULSE_DEVICE.into(),
+        _ => DEFAULT_AUDIO_DEVICE.into(),
+    }
 }
 
 /// The real `ffmpeg` binary.
@@ -568,6 +591,20 @@ mod tests {
         assert!(!has_pair(&args, "-reconnect", "1"));
         assert!(index_of(&args, "-rw_timeout").is_none());
         assert!(has_pair(&args, "-i", "file:///tmp/test.mp3"));
+    }
+
+    #[test]
+    fn the_sound_server_is_asked_by_name_and_the_card_by_alsa() {
+        let mut req = audio_req("https://r.example/live", 70);
+        req.audio_device = PULSE_DEVICE.into();
+        let args = build_args(&req);
+        assert!(has_pair(&args, "-f", "pulse"));
+        assert!(has_pair(&args, "-stream_name", "ZeroTivi"));
+        assert_eq!(args.last().map(String::as_str), Some("default"));
+        assert!(!args.iter().any(|a| a == "alsa"));
+        assert!(has_pair(&args, "-af", "volume=0.70"), "the app's own volume still applies");
+        let card = build_args(&audio_req("https://r.example/live", 70));
+        assert!(has_pair(&card, "-f", "alsa"));
     }
 
     #[test]

@@ -377,6 +377,12 @@ impl App {
         self.playback.as_ref().is_some_and(|pb| pb.audio_only && pb.frame.is_none() && !matches!(pb.state, PlayerState::Failed(_)))
     }
 
+    /// How long until the visualiser's next picture is due (so the main loop sleeps just that long and not a whole
+    /// frame period after the time spent drawing and showing the last one).
+    pub fn viz_due_in(&self, ms: u64) -> std::time::Duration {
+        std::time::Duration::from_millis((self.viz_ms + VIZ_FRAME_MS).saturating_sub(ms).max(1))
+    }
+
     /// Moves the visualiser's clock (ms since the app started); it redraws at most every 66 ms and changes effect
     /// every 20 s.
     pub fn tick_viz(&mut self, ms: u64) {
