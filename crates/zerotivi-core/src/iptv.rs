@@ -74,6 +74,9 @@ pub struct Options {
     pub max_height: u32,
     pub hide_geo_blocked: bool,
     pub hide_not_24_7: bool,
+    /// Keep the smallest picture of a channel instead of the tallest one within `max_height` (lighter for a small
+    /// board and its small screen). A channel whose heights are all unknown keeps its first stream.
+    pub prefer_lowest: bool,
 }
 
 /// The built-in screen is 320x170: the tallest picture worth asking for there (a ceiling for now, easy to change).
@@ -82,19 +85,27 @@ pub const SCREEN_MAX_HEIGHT: u32 = 480;
 impl Options {
     /// The options used for the TV list on the built-in screen: drop geo-blocked streams, keep not-24/7 ones.
     pub fn for_screen() -> Self {
-        Self { max_height: SCREEN_MAX_HEIGHT, hide_geo_blocked: true, hide_not_24_7: false }
+        Self { max_height: SCREEN_MAX_HEIGHT, hide_geo_blocked: true, hide_not_24_7: false, prefer_lowest: true }
     }
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { max_height: 720, hide_geo_blocked: true, hide_not_24_7: false }
+        Self { max_height: 720, hide_geo_blocked: true, hide_not_24_7: false, prefer_lowest: false }
     }
 }
 
 /// Higher is better: the tallest picture that is not taller than wanted, then an unknown height, then the smallest
 /// of those that are too tall.
-fn score(q: Option<u32>, max: u32) -> (u8, u32) {
+fn score(q: Option<u32>, opts: &Options) -> (u8, u32) {
+    let max = opts.max_height;
+    if opts.prefer_lowest {
+        // A known height first, the smaller the better; an unknown one after them.
+        return match q {
+            Some(h) => (2, u32::MAX - h),
+            None => (1, 0),
+        };
+    }
     match q {
         Some(h) if h <= max => (2, h),
         None => (1, 0),
@@ -122,7 +133,7 @@ pub fn tidy(entries: Vec<Entry>, opts: &Options) -> Vec<Entry> {
                 out.push(e);
             }
             Some(&i) => {
-                if score(quality(&e.name), opts.max_height) > score(quality(&out[i].name), opts.max_height) {
+                if score(quality(&e.name), opts) > score(quality(&out[i].name), opts) {
                     out[i] = e;
                 }
             }
@@ -209,7 +220,7 @@ mod tests {
     fn the_screen_options_keep_one_stream_per_channel_up_to_the_ceiling() {
         let o = Options::for_screen();
         assert_eq!(SCREEN_MAX_HEIGHT, 480);
-        assert_eq!((o.max_height, o.hide_geo_blocked, o.hide_not_24_7), (480, true, false));
+        assert_eq!((o.max_height, o.hide_geo_blocked, o.hide_not_24_7, o.prefer_lowest), (480, true, false, true));
         let list = vec![
             e("A [Geo-blocked]", None),
             e("B [Not 24/7]", None),
@@ -218,7 +229,16 @@ mod tests {
             e("X (360p)", Some("x")),
         ];
         let kept: Vec<_> = tidy(list, &o).into_iter().map(|x| x.name).collect();
-        assert_eq!(kept, ["B [Not 24/7]", "X (480p)"]);
+        assert_eq!(kept, ["B [Not 24/7]", "X (360p)"], "the smallest picture of the channel");
+    }
+
+    #[test]
+    fn the_lowest_picture_is_kept_when_asked_and_an_unknown_height_comes_last() {
+        let o = Options { prefer_lowest: true, ..Options::default() };
+        let name = |v: Vec<Entry>| tidy(v, &o)[0].name.clone();
+        assert_eq!(name(vec![e("X (1080p)", Some("x")), e("X (360p)", Some("x")), e("X (720p)", Some("x"))]), "X (360p)");
+        assert_eq!(name(vec![e("X", Some("x")), e("X (1080p)", Some("x"))]), "X (1080p)");
+        assert_eq!(name(vec![e("X", Some("x")), e("X [Not 24/7]", Some("x"))]), "X", "first one kept when all are unknown");
     }
 
     #[test]

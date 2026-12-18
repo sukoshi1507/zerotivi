@@ -172,7 +172,7 @@ pub fn build_args(req: &Request) -> Vec<String> {
         let w = size.width.max(1);
         let h = size.height.max(1);
         args.push("-vf".into());
-        args.push(format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}"));
+        args.push(format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"));
         args.push("-f".into());
         args.push("rawvideo".into());
         args.push("-pix_fmt".into());
@@ -534,7 +534,7 @@ mod tests {
         assert!(has_pair(&args, "-reconnect_delay_max", "5"));
         assert!(has_pair(&args, "-rw_timeout", &RW_TIMEOUT_US.to_string()));
         assert!(has_pair(&args, "-i", "https://streams.example/live.m3u8"));
-        assert!(has_pair(&args, "-vf", "scale=320:148:force_original_aspect_ratio=decrease,pad=320:148"));
+        assert!(has_pair(&args, "-vf", "scale=320:148:force_original_aspect_ratio=decrease,pad=320:148:(ow-iw)/2:(oh-ih)/2"));
         assert!(has_pair(&args, "-f", "rawvideo"));
         assert!(has_pair(&args, "-pix_fmt", "rgb565le"));
         assert!(has_pair(&args, "-an", "pipe:1"));

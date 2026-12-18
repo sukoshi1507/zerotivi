@@ -1,0 +1,22 @@
+#EXTM3U
+# Channels that do not play from France (checked 2026-12-18 from a French connection), kept for people elsewhere.
+# Not built into the program. To use them, append the lines below to ~/.config/zerotivi/channels.m3u
+# (that file replaces the built-in list, so start it from data/channels.m3u).
+# ZDF family, Phoenix, 3sat: 403 outside Germany. La 2: geo-blocked outside Spain. CBC News Network: Canada only.
+# PBS World Channel: the address answers but is not an HLS playlist (may be fixed upstream, or only for the USA).
+#EXTINF:-1 group-title="Germany",ZDF
+https://zdf-hls-15.akamaized.net/hls/live/2016498/de/high/master.m3u8
+#EXTINF:-1 group-title="Germany",ZDFinfo
+https://zdf-hls-17.akamaized.net/hls/live/2016500/de/high/master.m3u8
+#EXTINF:-1 group-title="Germany",ZDFneo
+https://zdf-hls-16.akamaized.net/hls/live/2016499/de/high/master.m3u8
+#EXTINF:-1 group-title="Germany",Phoenix
+https://zdf-hls-19.akamaized.net/hls/live/2016502/de/high/master.m3u8
+#EXTINF:-1 group-title="Germany",3sat
+https://zdf-hls-18.akamaized.net/hls/live/2016501/dach/high/master.m3u8
+#EXTINF:-1 group-title="Spain",La 2
+https://rtvelivestream.rtve.es/rtvesec/la2/la2_main.m3u8
+#EXTINF:-1 group-title="USA",PBS World Channel
+https://world.lls.pbs.org/index.m3u8
+#EXTINF:-1 group-title="Canada",CBC News Network
+https://cbcrclinear-tor.akamaized.net/hls/live/2042769/geo_allow_ca/CBCRCLINEAR_TOR_15/master5.m3u8

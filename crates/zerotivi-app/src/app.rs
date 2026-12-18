@@ -889,7 +889,7 @@ mod tests {
     fn each_tab_shows_its_own_list() {
         let mut a = app();
         let tv_len = a.view().list.len();
-        assert!(tv_len >= 60, "the owner's TV list");
+        assert!(tv_len >= 50, "the owner's TV list");
         assert_eq!(a.view().list[0].group.as_deref(), Some("France"));
         a.on_key(Key::Tab);
         assert!(a.view().list.len() >= 49, "the built-in retro list");

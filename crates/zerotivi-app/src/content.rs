@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn the_built_in_lists_are_the_owners_and_every_channel_has_a_group_and_an_address() {
         let c = Content::load(None);
-        assert!(c.tv.len() >= 60, "{}", c.tv.len());
+        assert!(c.tv.len() >= 50, "{}", c.tv.len());
         assert!(c.radio.len() >= 30, "{}", c.radio.len());
         assert!(c.retro.len() >= 49, "{}", c.retro.len());
         for e in c.tv.iter().chain(&c.radio) {
@@ -83,8 +83,8 @@ mod tests {
         let l = playlist(Some(own.into()), TV_M3U);
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].name, "One");
-        assert!(playlist(Some("garbage".into()), TV_M3U).len() >= 60, "an unreadable file falls back");
-        assert!(playlist(None, TV_M3U).len() >= 60);
+        assert!(playlist(Some("garbage".into()), TV_M3U).len() >= 50, "an unreadable file falls back");
+        assert!(playlist(None, TV_M3U).len() >= 50);
     }
 
     #[test]
@@ -98,6 +98,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(favs.len(), 1);
         assert_eq!((favs[0].name.as_str(), favs[0].tvg_id.as_deref()), ("FIP", Some("audio")));
+    }
+
+    #[test]
+    fn the_channels_kept_apart_are_valid_and_not_in_the_built_in_list() {
+        let apart = playlist(Some(include_str!("../../../data/channels-elsewhere.m3u").into()), "");
+        assert!(apart.len() >= 8);
+        let built_in = playlist(None, TV_M3U);
+        assert!(apart.iter().all(|a| built_in.iter().all(|b| b.url != a.url)));
     }
 
     #[test]
@@ -131,7 +139,7 @@ mod tests {
         std::fs::write(dir.join("retro.txt"), "A | g | q\n").unwrap();
         let c = Content::load(Some(&dir));
         assert_eq!(c.retro.len(), 1, "the user's file wins");
-        assert!(c.tv.len() >= 60);
+        assert!(c.tv.len() >= 50);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
