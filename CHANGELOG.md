@@ -19,6 +19,8 @@ Work in progress, not released: the app only shows its home screen and there is 
   refuses `systemctl --user`); with the app driving the panel itself (rev3) it works with the Isolation on, checked on the device.
 - The app drives the external panel itself by default (the Gh0st OS sandbox refuses `systemctl --user`, so the service cannot be started
   from the app with the Isolation on); `ZEROTIVI_EXT_MODE=service` keeps the service path. A taken EXT port is reported as "in use".
+- The 5 V of the external screen is not switched back on within 5 s of being cut (a shorter pause left the panel white, measured on a
+  CardputerZero); `zerotivi-ext --cycle COUNT OFF_MS` repeats the test bands to measure it.
 - The app writes its messages (and the errors of `systemctl` and of the socket) to `~/.local/share/zerotivi/zerotivi.log`.
 - `packaging/build-deb.sh`: `ZeroTivi_0.1.0_rev1_arm64.deb` with both binaries, the launcher entry and a provisional icon.
 - `zerotivi-core`: M3U lists, the Retro TV schedule (same programme on every device at the same minute), Internet Archive

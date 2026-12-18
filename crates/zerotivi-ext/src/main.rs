@@ -27,8 +27,9 @@ use zerotivi_ext::{
 };
 use zerotivi_proto::{read_msg, write_msg, ErrCode, Msg, ProtoError};
 
-const USAGE: &str = "usage: zerotivi-ext [--socket PATH] [--speed HZ] [--idle-exit SECONDS] [--probe]\n\
+const USAGE: &str = "usage: zerotivi-ext [--socket PATH] [--speed HZ] [--idle-exit SECONDS] [--probe] [--cycle COUNT OFF_MS]\n\
   --probe   show the six colour bands for 5 s and exit (no socket): hardware bring-up\n\
+  --cycle   the same COUNT times, 3 s each, OFF_MS between two; with ZEROTIVI_MIN_OFF_MS=0 to test short pauses\n\
   --idle-exit  leave after this long without a client (default 10, 0 = never)";
 
 struct Args {
@@ -36,6 +37,8 @@ struct Args {
     speed: u32,
     idle_exit: u64,
     probe: bool,
+    /// `--cycle COUNT OFF_MS`: show the bands COUNT times, 3 s each, leaving OFF_MS between two (finds the shortest safe pause).
+    cycle: Option<(u32, u64)>,
 }
 
 fn default_socket() -> Result<PathBuf, String> {
@@ -46,7 +49,7 @@ fn default_socket() -> Result<PathBuf, String> {
 }
 
 fn parse_args() -> Result<Args, String> {
-    let (mut socket, mut speed, mut idle_exit, mut probe) = (None, 50_000_000u32, 10u64, false);
+    let (mut socket, mut speed, mut idle_exit, mut probe, mut cycle) = (None, 50_000_000u32, 10u64, false, None);
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -55,6 +58,11 @@ fn parse_args() -> Result<Args, String> {
             "--speed" => speed = value("--speed")?.parse().map_err(|e| format!("--speed: {e}"))?,
             "--idle-exit" => idle_exit = value("--idle-exit")?.parse().map_err(|e| format!("--idle-exit: {e}"))?,
             "--probe" => probe = true,
+            "--cycle" => {
+                let count = value("--cycle")?.parse().map_err(|e| format!("--cycle COUNT: {e}"))?;
+                let off = value("--cycle")?.parse().map_err(|e| format!("--cycle OFF_MS: {e}"))?;
+                cycle = Some((count, off));
+            }
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -62,12 +70,13 @@ fn parse_args() -> Result<Args, String> {
     Ok(Args {
         socket: match socket {
             Some(s) => s,
-            None if probe => PathBuf::new(),
+            None if probe || cycle.is_some() => PathBuf::new(),
             None => default_socket()?,
         },
         speed,
         idle_exit,
         probe,
+        cycle,
     })
 }
 
@@ -144,6 +153,23 @@ fn run_probe(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+fn run_cycles(args: &Args, count: u32, off_ms: u64) -> Result<(), String> {
+    for i in 1..=count {
+        let mut session = Session::new(Real { speed_hz: args.speed });
+        session.handle(Msg::Hello { version: zerotivi_proto::VERSION, name: "cycle".into() });
+        let (reply, _) = session.handle(Msg::Probe);
+        if let Msg::Err { code, text } = reply {
+            return Err(format!("cycle {i}: {code:?}: {text}"));
+        }
+        println!("cycle {i}/{count}: six bands shown for 3 s");
+        sleep(Duration::from_secs(3));
+        session.close();
+        println!("cycle {i}/{count}: released, pause {off_ms} ms");
+        sleep(Duration::from_millis(off_ms));
+    }
+    Ok(())
+}
+
 fn run(args: &Args, stop: &Arc<AtomicBool>) -> io::Result<()> {
     let _lock = lock(&args.socket)?;
     let _ = std::fs::remove_file(&args.socket); // a stale socket left by a crash (we hold the lock)
@@ -183,6 +209,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some((count, off_ms)) = args.cycle {
+        return match run_cycles(&args, count, off_ms) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("zerotivi-ext: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.probe {
         return match run_probe(&args) {
             Ok(()) => ExitCode::SUCCESS,

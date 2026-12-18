@@ -1,12 +1,66 @@
 //! The real hardware behind the [`Hardware`] trait: 5 V rail, SPI panel, GPIO.
 
-use std::{io, process::Command, thread::sleep, time::Duration};
+use std::{
+    io,
+    process::Command,
+    sync::Mutex,
+    thread::sleep,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use crate::{
     panel::Panel,
     power,
     session::{Display, Hardware, HwError},
 };
+
+/// How long the 5 V rail stays off before it is switched on again. Switching it back on after a few seconds left the
+/// panel white (not initialised) on a CardputerZero, 10 s was fine; the real threshold is not known, so this is generous.
+/// `ZEROTIVI_MIN_OFF_MS` overrides it (0 for experiments).
+pub const MIN_OFF: Duration = Duration::from_secs(5);
+
+fn min_off() -> Duration {
+    std::env::var("ZEROTIVI_MIN_OFF_MS").ok().and_then(|v| v.parse().ok()).map_or(MIN_OFF, Duration::from_millis)
+}
+
+/// When the rail was last switched off, in milliseconds since the Unix epoch. Kept in a file as well, because the app can be
+/// closed and opened again within the cool-down (the first white screen came from that).
+static LAST_OFF: Mutex<Option<u128>> = Mutex::new(None);
+
+fn now_ms() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+fn stamp_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    let base =
+        base.or_else(|| std::env::var_os("HOME").filter(|d| !d.is_empty()).map(|h| std::path::Path::new(&h).join(".local/share")))?;
+    Some(base.join("zerotivi/ext_off_ms"))
+}
+
+/// How long to wait before the rail may be switched on again, given when it was cut and what time it is.
+pub fn cool_down(last_off_ms: Option<u128>, now_ms: u128, min: Duration) -> Duration {
+    // A stamp in the future (clock set back) counts as "just now", never as a longer wait than `min`.
+    last_off_ms.map_or(Duration::ZERO, |t| {
+        let elapsed = u64::try_from(now_ms.saturating_sub(t)).unwrap_or(u64::MAX);
+        min.saturating_sub(Duration::from_millis(elapsed))
+    })
+}
+
+fn last_off() -> Option<u128> {
+    let mem = *LAST_OFF.lock().unwrap_or_else(|e| e.into_inner());
+    let file = stamp_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| t.trim().parse().ok());
+    mem.max(file)
+}
+
+fn power_off() {
+    let _ = power::set_ext_5v(false);
+    let now = now_ms();
+    *LAST_OFF.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+    if let Some(p) = stamp_path() {
+        let _ = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, now.to_string()));
+    }
+}
 
 /// ScreenExpansionKit's mirror owns the same SPI device, GPIO lines and 5 V rail.
 const SEK_UNIT: &str = "screenexpansion.service";
@@ -54,13 +108,24 @@ impl Hardware for Real {
                 "ScreenExpansionKit is running: stop it with `systemctl --user stop screenexpansion.service`".into(),
             ));
         }
+        let started = Instant::now();
+        let wait = cool_down(last_off(), now_ms(), min_off());
+        if !wait.is_zero() {
+            eprintln!("zerotivi-ext: the 5 V was cut a moment ago, waiting {} ms before switching it on", wait.as_millis());
+            sleep(wait);
+        }
         power::set_ext_5v(true).map_err(|e| HwError::Failed(format!("5 V rail: {e}")))?;
+        eprintln!("zerotivi-ext: 5 V on");
         sleep(Duration::from_millis(500)); // let the module start
         let result = Panel::open(self.speed_hz).and_then(|mut p| p.init().map(|()| p));
         match result {
-            Ok(panel) => Ok(RealDisplay { panel }),
+            Ok(panel) => {
+                eprintln!("zerotivi-ext: panel initialised ({} ms in all)", started.elapsed().as_millis());
+                Ok(RealDisplay { panel })
+            }
             Err(e) => {
-                let _ = power::set_ext_5v(false);
+                power_off();
+                eprintln!("zerotivi-ext: panel not initialised: {e}");
                 Err(classify(&e))
             }
         }
@@ -71,13 +136,25 @@ impl Hardware for Real {
         let _ = d.panel.sleep_display();
         let _ = d.panel.release_lines();
         drop(d);
-        let _ = power::set_ext_5v(false);
+        power_off();
+        eprintln!("zerotivi-ext: panel asleep, 5 V off");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rail_waits_only_for_what_is_left_of_its_cool_down() {
+        let min = Duration::from_secs(5);
+        assert_eq!(cool_down(None, 10_000, min), Duration::ZERO, "never cut: no wait");
+        assert_eq!(cool_down(Some(10_000), 10_000, min), min);
+        assert_eq!(cool_down(Some(10_000), 12_000, min), Duration::from_secs(3));
+        assert_eq!(cool_down(Some(10_000), 15_000, min), Duration::ZERO);
+        assert_eq!(cool_down(Some(10_000), 70_000, min), Duration::ZERO);
+        assert_eq!(cool_down(Some(20_000), 10_000, min), min, "a clock set back is not a reason to wait longer");
+    }
 
     #[test]
     fn a_taken_port_is_told_apart_from_a_broken_one() {

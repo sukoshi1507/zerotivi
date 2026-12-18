@@ -73,6 +73,10 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
 - One try after "yes" showed a white external screen and the app was back on the built-in screen (`output=internal`, `ext_confirmed=1`
   saved); the next try worked. Not explained; the same white as the unexplained `ext_demo` run. If it returns: read the notice
   shown for 4 s on the built-in screen and the log.
+- 2026-12-18, measured with `zerotivi-ext --cycle COUNT OFF_MS` (owner looking): the white external screen comes from switching the 5 V
+  back on too soon after cutting it. A pause of 1 s left the panel white (3 cycles out of 3), 3 s and 5 s were fine (3 of 3 each), 10 s
+  and 15 s fine. The app now waits for the rest of 5 s (`hardware::MIN_OFF`, `ZEROTIVI_MIN_OFF_MS` to change it) and keeps the time of the
+  last cut in `~/.local/share/zerotivi/ext_off_ms`, so a quit and a quick restart are covered. Not yet re-checked in the app itself.
 - Owner, 2026-12-18: quitting the app with the external screen on turns it off; starting it again turns it on again (`output=external`
   is kept when the app leaves). How the app was quit is not known (not tested: SIGTERM in under 3 s).
 - 2026-12-18 (earlier): the first try started the app from `ssh`: it showed part of the Gh0st launcher and the keys did not reach it. That says
