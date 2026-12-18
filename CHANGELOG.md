@@ -2,7 +2,8 @@
 
 ## 0.1.0
 
-Work in progress, not released: the app only shows its home screen and there is no package yet.
+First release, on GitHub only (not published on the M5 store yet; the store entry and the icon are placeholders).
+Package: `ZeroTivi_0.1.0_rev17_arm64.deb`, checked on a CardputerZero (each feature below says what the owner saw).
 
 - `zerotivi-ext`: service that owns the external 320x240 SPI screen of the flip-up display kit and shows the frames
   ZeroTivi sends on a unix socket. Checked on a CardputerZero: test bands, full-screen colours, a static bar, a moving bar
