@@ -26,7 +26,8 @@ home screen (tabs and a sample list, in four languages); there is no playback ye
 ## Build
 
 ```sh
-cargo test                                              # 94 tests
+cargo test                                              # 112 tests
+packaging/build-deb.sh                                  # dist/ZeroTivi_0.1.0_rev1_arm64.deb
 cargo run -p zerotivi-app -- --demo home --png out.png --lang fr   # the home screen, no device
 cargo build --release --target aarch64-unknown-linux-gnu -p zerotivi-ext   # needs aarch64-linux-gnu-gcc
 zerotivi-ext --probe                                    # on the device: six colour bands for 5 s, no socket

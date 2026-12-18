@@ -14,5 +14,6 @@ Work in progress, not released: the app only shows its home screen and there is 
 - `E` switches to the external screen: the app starts the `zerotivi-ext` service through a systemd user unit it writes itself,
   shows test bands on the external screen and asks whether they are seen (answer or 10 s timeout: back to the built-in screen),
   then sends every picture there, centred on the 320x240 panel. The built-in screen never goes off. Not tried on a device yet.
+- `packaging/build-deb.sh`: `ZeroTivi_0.1.0_rev1_arm64.deb` with both binaries, the launcher entry and a provisional icon.
 - `zerotivi-core`: M3U lists, the Retro TV schedule (same programme on every device at the same minute), Internet Archive
   and iptv-org helpers, settings.

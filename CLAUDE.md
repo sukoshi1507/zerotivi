@@ -17,7 +17,9 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
 - `crates/zerotivi-app`: the `zerotivi` binary: `fb`, `input`, `gh0st.rs` (copied, unchanged), `app` (state and keys), `main`.
   `ext` is the `E` switch (state machine with a fake link in its tests, the real socket client and the systemd user unit).
   Today: tabs and a list of six invented sample channels; no media, no network.
-- Not written yet: media (FFmpeg), network (`curl`), `packaging/build-deb.sh`, `packaging/icon.png`. Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
+- `packaging/build-deb.sh` builds `dist/ZeroTivi_<version>_rev1_arm64.deb` (both binaries, the `.desktop`, the icon). `packaging/icon.png`
+  is a placeholder drawn by `cargo run -p zerotivi-ui --example icon`; replace it with a real family logo (`../zerostack-logos`).
+- Not written yet: media (FFmpeg), network (`curl`). Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
 - `docs/SPEC.md` is in French; it is the reverse-engineering notes and the design, not a promise.
 
 ## Commands
@@ -27,6 +29,7 @@ mise x rust@stable -- cargo test --release            # or plain: cargo test
 cargo fmt --all && cargo clippy --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 packaging/check-version.sh                            # Cargo.toml, app-builder.json and CHANGELOG.md agree
+packaging/build-deb.sh                                # dist/ZeroTivi_0.1.0_rev1_arm64.deb
 cargo build --release --target aarch64-unknown-linux-gnu -p zerotivi-app -p zerotivi-ext -p zerotivi-proto --examples
 cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen, no device: home, confirm, external, notice; fr en ja zh
 ```
@@ -34,6 +37,9 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
 ## Rules
 
 - **Never commit the device's network address**, a password or personal data. Ask the user for the address.
+- **An app must be started by the launcher** (the `.desktop` in `/usr/share/APPLaunch/applications`, so install the `.deb`): started
+  from `ssh` it shares the screen and the keyboard with the Gh0st OS shell and draws over its home screen (seen 2026-12-18).
+  The services (`zerotivi-ext`) can be started by hand from `ssh`.
 - Check a display change **on the device with the user looking**, and write down what they saw; a green test on the PC
   proves nothing about the panel. `ext_diag STEP` shows one step and holds it, `zerotivi-ext --probe` shows the bands.
 - Only stop what you started on the device, by its process id or exact name, and check afterwards that the EXT 5 V is 0
@@ -52,7 +58,9 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
   full-screen path ran at 35.3 frames a second with the built-in screen idle.
 - Not explained: on one run of `ext_demo` the owner saw white, the bands, then white (no moving bar). Two runs later the same
   tool showed the bar. Not reproduced. If it comes back, run it several times in a row before touching the code.
-- Not tested on a device: the app (framebuffer, keyboard, SIGTERM timing). Also not tested: the "busy" answer when ScreenExpansionKit's mirror runs, anything under a real video, the `.deb`, the unit file.
+- 2026-12-18: the first try started the app from `ssh`: it showed part of the Gh0st launcher and the keys did not reach it. That says
+  nothing about the app; the `.deb` is the way to test it. Not tested on a device: the app (framebuffer, keyboard, SIGTERM timing),
+  and the points taken for granted: `systemctl --user` and the socket in `$XDG_RUNTIME_DIR` from inside the sandbox. Also not tested: the "busy" answer when ScreenExpansionKit's mirror runs, anything under a real video, the `.deb`, the unit file.
 - Git repository on `main`, no remote: the GitHub repository is the owner's call.
 - 2026-12-18: `zerotivi-ui` and `zerotivi-app` were scaffolded by an OpenCode `build` agent from the ZeroJanKenPon layer and then
   re-checked here (fmt, clippy `-D warnings`, doc, 94 tests, the four PNG renders looked at). The agent ran a rustup install of 1.89
