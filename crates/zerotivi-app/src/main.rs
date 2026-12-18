@@ -194,6 +194,36 @@ fn sync_settings(settings: &mut Settings, ext: &ext::Ext) {
     }
 }
 
+/// Measures the visualiser on the device: the time spent drawing a frame and the frames per second, written to the log
+/// every 5 s while it is on screen (the figures the optimisation will start from).
+#[derive(Default)]
+struct VizStats {
+    since: Option<Instant>,
+    frames: u32,
+    draw: Duration,
+    worst: Duration,
+}
+
+impl VizStats {
+    fn add(&mut self, draw: Duration, now: Instant) {
+        let since = *self.since.get_or_insert(now);
+        self.frames += 1;
+        self.draw += draw;
+        self.worst = self.worst.max(draw);
+        let span = now.duration_since(since);
+        if span >= Duration::from_secs(5) {
+            eprintln!(
+                "zerotivi {}: visualiser: {:.1} frames/s, draw {:.1} ms on average, {:.1} ms at worst",
+                t(),
+                f64::from(self.frames) / span.as_secs_f64(),
+                self.draw.as_secs_f64() * 1000.0 / f64::from(self.frames),
+                self.worst.as_secs_f64() * 1000.0
+            );
+            *self = Self::default();
+        }
+    }
+}
+
 fn run(mut app: App, mut fonts: Fonts, mut settings: Settings) {
     log_to_file();
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| "-".into());
@@ -250,6 +280,7 @@ fn run(mut app: App, mut fonts: Fonts, mut settings: Settings) {
     // A Retro programme started part-way: if it ends before any picture, the file is shorter than the Archive said; try from 0.
     let mut retry_from_start: Option<player::Request> = None;
     let shell_start = Instant::now();
+    let mut viz_stats = VizStats::default();
     while !app.want_quit && !gh0st::quit_requested() {
         let now = Instant::now();
         app.tick();
@@ -443,7 +474,11 @@ fn run(mut app: App, mut fonts: Fonts, mut settings: Settings) {
         }
         app.set_status(status);
         if shell.frame(app.take_dirty(), now) {
+            let drawn = Instant::now();
             screens::render(&mut canvas, &fonts, &app.view());
+            if app.viz_active() {
+                viz_stats.add(drawn.elapsed(), now);
+            }
             if let Err(e) = framebuffer.present(&canvas) {
                 eprintln!("zerotivi: framebuffer: {e}");
             }
