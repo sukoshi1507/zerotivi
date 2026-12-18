@@ -18,7 +18,7 @@ Work in progress, not released: the app only shows its home screen and there is 
   (it was stuck to the top left). `data/channels-elsewhere.m3u` keeps the 8 built-in channels that do not play from France.
   Checked on the device by the owner (rev14).
 - Language picker: `L` opens the list of the four languages (each in its own name); the choice is saved in `settings.ini` and used at
-  the next start. Not yet tried on the device.
+  the next start. Checked on the device by the owner (rev15).
 - `zerotivi-proto`: wire protocol and client of that service, with two bring-up tools (`ext_diag`, `ext_demo`).
 - `zerotivi-ui` and `zerotivi-app`: the common layer of the family (canvas, font, widgets, `gh0st.rs`, framebuffer, keys) and a
   home screen with the tabs TV / Retro / Radio / Browse / Favs and a sample list, in French, English, Japanese and Chinese.
