@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/zerotivi-core", "crates/zerotivi-proto", "crates/zerotivi-ext"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+
+# Pedantic clippy is mostly about the casts of sound and pixel code, and is not on. These of its lints found real things.
+[workspace.lints.clippy]
+elidable_lifetime_names = "warn"
+needless_pass_by_value = "warn"
+unchecked_time_subtraction = "warn"
+
+[profile.release]
+# Small static binary for the device: link-time optimisation and no symbols.
+lto = true
+codegen-units = 1
+strip = true

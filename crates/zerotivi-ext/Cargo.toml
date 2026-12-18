@@ -1,0 +1,21 @@
+[package]
+name = "zerotivi-ext"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "zerotivi-ext: service that owns the external 320x240 SPI screen on the CardputerZero EXT header"
+
+[[bin]]
+name = "zerotivi-ext"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+zerotivi-proto = { path = "../zerotivi-proto" }
+spidev = "0.7"
+gpiocdev = "0.7"
+signal-hook = "0.3"
+libc = "0.2"

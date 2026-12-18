@@ -1,0 +1,13 @@
+[package]
+name = "zerotivi-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ZeroTivi core: M3U lists, Retro TV schedule, Internet Archive and iptv-org helpers, settings. No I/O, no hardware."
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json = "1"

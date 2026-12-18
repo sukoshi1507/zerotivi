@@ -1,0 +1,10 @@
+[package]
+name = "zerotivi-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Wire protocol and client between ZeroTivi and the zerotivi-ext service (external 320x240 screen)"
+
+[lints]
+workspace = true

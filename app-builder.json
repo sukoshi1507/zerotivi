@@ -1,0 +1,31 @@
+{
+  "app_name": "ZeroTivi",
+  "package_name": "zerotivi",
+  "version": "0.1.0",
+  "description": "Internet TV and radio for the CardputerZero, on the built-in screen or the external display kit",
+  "store": {
+    "summary": "Internet TV and radio, on the built-in or the external screen",
+    "description": "ZeroTivi plays free live TV streams and internet radio, a retro channel made of public-domain films from the Internet Archive, and the playlists of iptv-org. It can show the picture on the external 320x240 screen of the flip-up display kit plugged on the EXT port.\n\nNot finished: this entry is a placeholder until the app exists.",
+    "categories": [
+      "Media"
+    ],
+    "screenshots": [],
+    "icon": "packaging/icon.png",
+    "license": "MIT",
+    "source_repo": "https://github.com/sukoshi1507/ZeroTivi",
+    "author": {
+      "github": "sukoshi1507",
+      "display_name": "sukoshi1507"
+    },
+    "permissions": {
+      "camera": false,
+      "microphone": false,
+      "imu": false,
+      "network": true,
+      "additional_hardware": true,
+      "background_service": true,
+      "external_display": false
+    }
+  },
+  "bin_name": "zerotivi"
+}
