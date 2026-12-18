@@ -19,6 +19,9 @@ Work in progress, not released: the app only shows its home screen and there is 
   Checked on the device by the owner (rev14).
 - Language picker: `L` opens the list of the four languages (each in its own name); the choice is saved in `settings.ini` and used at
   the next start. Checked on the device by the owner (rev15).
+- Sound goes through PipeWire's PulseAudio socket when the app can reach it, so the Gh0st OS volume (Fn+S) lowers the streams;
+  otherwise straight to the sound card as before. The visualiser runs at 15 frames a second on the CardputerZero (draw under 3 ms).
+  Checked on the device by the owner (rev17).
 - `zerotivi-proto`: wire protocol and client of that service, with two bring-up tools (`ext_diag`, `ext_demo`).
 - `zerotivi-ui` and `zerotivi-app`: the common layer of the family (canvas, font, widgets, `gh0st.rs`, framebuffer, keys) and a
   home screen with the tabs TV / Retro / Radio / Browse / Favs and a sample list, in French, English, Japanese and Chinese.
