@@ -34,7 +34,16 @@ pub struct View<'a> {
     pub lang: Lang,
     pub tab: usize,
     pub selected: usize,
+    /// The TV tab's list (iptv-org, or the demo samples).
     pub channels: &'a [Entry],
+    /// The sample list of the other tabs.
+    pub samples: &'a [Entry],
+    /// The TV list is being fetched and there is nothing to show yet.
+    pub loading: bool,
+    /// A message about the TV list (cache, network error), kept until the next answer.
+    pub notice: Option<Str>,
+    /// A channel picked with Enter: its name and quality (no playback yet).
+    pub pick: Option<&'a str>,
 }
 
 fn tab_bar(p: &mut Painter, lang: Lang, active: usize) {
@@ -53,16 +62,18 @@ fn tab_bar(p: &mut Painter, lang: Lang, active: usize) {
     p.rect(INSET, TAB_TOP + TAB_H, INNER_W, 1, BORDER);
 }
 
-fn channel_list(p: &mut Painter, lang: Lang, selected: usize, channels: &[Entry]) {
+/// Only the rows around `selected` are drawn: the list stays cheap with thousands of entries.
+fn channel_list(p: &mut Painter, lang: Lang, selected: usize, channels: &[Entry], loading: bool) {
     if channels.is_empty() {
-        p.text_centered(tr(lang, Str::NoChannels), 10, false, DIM, INSET, LIST_TOP, INNER_W, 40);
+        let s = if loading { Str::Loading } else { Str::NoChannels };
+        p.text_centered(tr(lang, s), 10, false, DIM, INSET, LIST_TOP, INNER_W, 40);
         return;
     }
-    for (i, e) in channels.iter().enumerate() {
-        let y = LIST_TOP + i as i32 * ROW_H;
-        if y + ROW_H > FOOT_TOP {
-            break; // no room left above the footer
-        }
+    let rows = (((FOOT_TOP - LIST_TOP) / ROW_H).max(1)) as usize;
+    let selected = selected.min(channels.len() - 1);
+    let first = if selected >= rows { selected + 1 - rows } else { 0 };
+    for (i, e) in channels.iter().enumerate().skip(first).take(rows) {
+        let y = LIST_TOP + (i - first) as i32 * ROW_H;
         let chosen = i == selected;
         if chosen {
             p.canvas.fill_rounded(INSET, y, INNER_W, ROW_H - 1, SURFACE);
@@ -80,7 +91,8 @@ pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
     p.frame();
     p.bar("ZeroTivi", tr(view.lang, Str::Subtitle));
     tab_bar(&mut p, view.lang, view.tab);
-    channel_list(&mut p, view.lang, view.selected, view.channels);
+    let (channels, loading) = if view.tab == 0 { (view.channels, view.loading) } else { (view.samples, false) };
+    channel_list(&mut p, view.lang, view.selected, channels, loading);
     match view.status {
         Status::Confirm => {
             confirm_box(&mut p, view.lang);
@@ -88,7 +100,16 @@ pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
         }
         Status::Starting => notice_bar(&mut p, view.lang, Str::StartingExt),
         Status::Notice(s) => notice_bar(&mut p, view.lang, s),
-        Status::ExternalOn | Status::None => p.footer(&footer_hints(view.lang)),
+        Status::ExternalOn => p.footer(&footer_hints(view.lang)),
+        Status::None => {
+            if let Some(pick) = view.pick {
+                message_bar(&mut p, pick);
+            } else if let Some(s) = view.notice {
+                notice_bar(&mut p, view.lang, s);
+            } else {
+                p.footer(&footer_hints(view.lang));
+            }
+        }
     }
     if view.status == Status::ExternalOn {
         p.text_right("EXT", 9, true, GOLD, INSET + 6, INSET + 3);
@@ -99,6 +120,14 @@ fn notice_bar(p: &mut Painter, lang: Lang, s: Str) {
     p.rect(INSET, FOOT_TOP, INNER_W, FOOT_H, BAR);
     p.rect(INSET, FOOT_TOP, INNER_W, 1, BORDER);
     p.text_centered(tr(lang, s), 9, true, GOLD, INSET, FOOT_TOP + 1, INNER_W, FOOT_H - 1);
+}
+
+/// One line of free text (a picked channel) in the footer bar, clipped when too long.
+fn message_bar(p: &mut Painter, text: &str) {
+    p.rect(INSET, FOOT_TOP, INNER_W, FOOT_H, BAR);
+    p.rect(INSET, FOOT_TOP, INNER_W, 1, BORDER);
+    let clipped = p.fonts.clip(text, 9, true, INNER_W - 12);
+    p.text_centered(&clipped, 9, true, GOLD, INSET, FOOT_TOP + 1, INNER_W, FOOT_H - 1);
 }
 
 /// The hints of the home screen.
@@ -142,6 +171,10 @@ https://cuisine.example/live.m3u8
 https://etoiles.example/live.m3u8
 ";
 
+    fn view<'a>(status: Status, lang: Lang, tab: usize, selected: usize, channels: &'a [Entry], samples: &'a [Entry]) -> View<'a> {
+        View { status, lang, tab, selected, channels, samples, loading: false, notice: None, pick: None }
+    }
+
     #[test]
     fn the_six_rows_fit_between_the_tabs_and_the_footer() {
         const { assert!(LIST_TOP + 6 * ROW_H <= FOOT_TOP) };
@@ -165,19 +198,19 @@ https://etoiles.example/live.m3u8
             let mut first: Option<Vec<u8>> = None;
             for tab in 0..TAB_COUNT {
                 let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
-                let view = View { status: Status::None, lang, tab, selected: 5, channels: &entries };
-                render(&mut c, &fonts, &view);
+                let v = view(Status::None, lang, tab, 5, &entries, &entries);
+                render(&mut c, &fonts, &v);
                 assert_ne!(c.get(20, LIST_TOP + 5 * ROW_H + 5), Some(BACKGROUND), "{lang:?} {tab}");
                 if tab == 0 {
                     first = Some(c.to_rgba());
                 }
             }
             let mut again = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            render(&mut again, &fonts, &View { status: Status::None, lang, tab: 0, selected: 5, channels: &entries });
+            render(&mut again, &fonts, &view(Status::None, lang, 0, 5, &entries, &entries));
             assert_eq!(Some(again.to_rgba()), first, "same input, same pixels ({lang:?})");
 
             let mut empty = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            render(&mut empty, &fonts, &View { status: Status::None, lang, tab: 4, selected: 0, channels: &[] });
+            render(&mut empty, &fonts, &view(Status::None, lang, 4, 0, &[], &[]));
         }
     }
 
@@ -194,18 +227,78 @@ https://etoiles.example/live.m3u8
             assert_eq!(tr(lang, Str::ConfirmExt).lines().count(), 2);
             let yes_no = [("O", tr(lang, Str::HintYes)), ("N", tr(lang, Str::HintNo))];
             assert!(p.footer_width(&yes_no) <= INNER_W - 8);
-            for s in [Str::StartingExt, Str::NoticeUnavailable, Str::NoticeBusy, Str::NoticeLost, Str::NoticeBack] {
+            for s in [
+                Str::StartingExt,
+                Str::NoticeUnavailable,
+                Str::NoticeBusy,
+                Str::NoticeLost,
+                Str::NoticeBack,
+                Str::Loading,
+                Str::NoticeNoNetwork,
+                Str::NoticeCurlMissing,
+                Str::NoticeNoChannels,
+                Str::NoticeStale,
+            ] {
                 assert!(fonts.width(tr(lang, s), 9, true) <= INNER_W - 12, "{lang:?} {s:?}");
             }
             let render_status = |status| {
                 let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
-                render(&mut c, &fonts, &View { status, lang, tab: 0, selected: 0, channels: &entries });
+                render(&mut c, &fonts, &view(status, lang, 0, 0, &entries, &entries));
                 c.to_rgba()
             };
             let plain = render_status(Status::None);
             for status in [Status::ExternalOn, Status::Confirm, Status::Starting, Status::Notice(Str::NoticeBusy)] {
                 assert_ne!(render_status(status), plain, "{lang:?} {status:?} must look different");
             }
+
+            // The loading placeholder (empty list) and the TV notice differ from the plain screen too.
+            let mut loading = Canvas::new(SCREEN_W, SCREEN_H, 0);
+            let mut lv = view(Status::None, lang, 0, 0, &[], &[]);
+            lv.loading = true;
+            render(&mut loading, &fonts, &lv);
+            assert_ne!(loading.to_rgba(), plain, "{lang:?} loading");
+            let mut notice = Canvas::new(SCREEN_W, SCREEN_H, 0);
+            let mut nv = view(Status::None, lang, 0, 0, &entries, &entries);
+            nv.notice = Some(Str::NoticeNoNetwork);
+            render(&mut notice, &fonts, &nv);
+            assert_ne!(notice.to_rgba(), plain, "{lang:?} notice");
+            let mut picked = Canvas::new(SCREEN_W, SCREEN_H, 0);
+            let mut pv = view(Status::None, lang, 0, 0, &entries, &entries);
+            pv.pick = Some("Atelier Cinéma (720p)");
+            render(&mut picked, &fonts, &pv);
+            assert_ne!(picked.to_rgba(), plain, "{lang:?} pick");
         }
+    }
+
+    fn many(n: usize) -> Vec<Entry> {
+        (0..n)
+            .map(|i| Entry { name: format!("Channel {i:05}"), url: format!("https://streams.example/{i}"), ..Default::default() })
+            .collect()
+    }
+
+    #[test]
+    fn five_thousand_entries_only_draw_the_visible_window() {
+        let entries = many(5000);
+        let Ok(fonts) = Fonts::load(Lang::En) else { return };
+        let rows = ((FOOT_TOP - LIST_TOP) / ROW_H) as usize;
+        assert_eq!(rows, 6);
+        let accent_row = |canvas: &Canvas| (0..rows).find(|&r| canvas.get(INSET, LIST_TOP + r as i32 * ROW_H) == Some(ACCENT));
+        for &(selected, expected) in &[(0usize, 0usize), (5, 5), (6, 5), (2500, 5), (4999, 5)] {
+            let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
+            render(&mut c, &fonts, &view(Status::None, Lang::En, 0, selected, &entries, &entries));
+            assert_eq!(accent_row(&c), Some(expected), "selected {selected}");
+        }
+    }
+
+    #[test]
+    fn the_other_tabs_keep_their_own_list() {
+        let samples = vec![Entry { name: "Sample One".into(), url: "https://one.example/x".into(), ..Default::default() }];
+        let tv = vec![Entry { name: "Channel One".into(), url: "https://tv.example/x".into(), ..Default::default() }];
+        let Ok(fonts) = Fonts::load(Lang::En) else { return };
+        let mut on_tv = Canvas::new(SCREEN_W, SCREEN_H, 0);
+        render(&mut on_tv, &fonts, &view(Status::None, Lang::En, 0, 0, &tv, &samples));
+        let mut on_radio = Canvas::new(SCREEN_W, SCREEN_H, 0);
+        render(&mut on_radio, &fonts, &view(Status::None, Lang::En, 2, 0, &tv, &samples));
+        assert_ne!(on_tv.to_rgba(), on_radio.to_rgba());
     }
 }

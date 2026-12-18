@@ -440,12 +440,35 @@ fn archive_base() -> String {
         .unwrap_or_else(|| archive::BASE.to_string())
 }
 
+/// Fetches (or reads from the cache, when there is one) an iptv-org playlist, parses it and keeps the best streams for
+/// `opts`. The flag is true when the network failed and a stale cached copy was used.
+pub fn load_iptv_cached(
+    fetch: &dyn Fetch,
+    cache: Option<&Cache>,
+    list: &iptv::List,
+    opts: &iptv::Options,
+) -> Result<(Vec<m3u::Entry>, bool), Error> {
+    let url = iptv::playlist_url(list).ok_or(Error::BadInput)?;
+    let (bytes, stale) = match cache {
+        Some(cache) => {
+            let got = cache.get_or_fetch(fetch, &url, PLAYLIST_MAX_AGE_S, IPTV_MAX_BYTES)?;
+            (got.bytes, got.stale)
+        }
+        None => {
+            let bytes = fetch.get(&url, IPTV_MAX_BYTES, TIMEOUT_S)?;
+            if bytes.len() as u64 > IPTV_MAX_BYTES {
+                return Err(NetError::TooBig.into());
+            }
+            (bytes, false)
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    Ok((iptv::tidy(m3u::parse_str(&text), opts), stale))
+}
+
 /// Fetches (or reads from the cache) an iptv-org playlist, parses it and keeps the best streams for `opts`.
 pub fn load_iptv(fetch: &dyn Fetch, cache: &Cache, list: &iptv::List, opts: &iptv::Options) -> Result<Vec<m3u::Entry>, Error> {
-    let url = iptv::playlist_url(list).ok_or(Error::BadInput)?;
-    let got = cache.get_or_fetch(fetch, &url, PLAYLIST_MAX_AGE_S, IPTV_MAX_BYTES)?;
-    let text = String::from_utf8_lossy(&got.bytes);
-    Ok(iptv::tidy(m3u::parse_str(&text), opts))
+    load_iptv_cached(fetch, Some(cache), list, opts).map(|(entries, _)| entries)
 }
 
 /// Searches the Internet Archive for films matching `query` (newest cache entry: one hour).
@@ -888,6 +911,37 @@ rtmp://streams.example/delta/live\r\n";
         assert!(fetch.calls().is_empty());
         assert_eq!(resolve_archive_file(&fetch, &cache, "only_ogv", archive::Quality::Small), Err(Error::NoFile));
         assert_eq!(Error::NoFile.to_string(), "no playable copy of this programme");
+    }
+
+    #[test]
+    fn load_iptv_reports_a_stale_cached_copy_and_works_without_a_cache() {
+        let dir = TempDir::new("iptv-stale-flag");
+        let (now, clock) = shared_clock(1_000);
+        let cache = Cache::with_clock(dir.0.clone(), clock);
+        let fetch = FakeFetch::replies([
+            Reply::Bytes(b"#EXTINF:-1,In Cache\nhttps://streams.example/one\n".to_vec()),
+            Reply::Error(NetError::Http("503".into())),
+        ]);
+        let list = iptv::List::Country("be".into());
+        let opts = iptv::Options::default();
+        let (first, stale) = load_iptv_cached(&fetch, Some(&cache), &list, &opts).unwrap();
+        assert_eq!((first.len(), stale), (1, false));
+        now.store(1_000 + PLAYLIST_MAX_AGE_S, Ordering::SeqCst);
+        let (again, stale) = load_iptv_cached(&fetch, Some(&cache), &list, &opts).unwrap();
+        assert_eq!((again.len(), stale), (1, true), "the network failed, the stale cache is reported as such");
+
+        // Without a cache the network is always asked and nothing is written to disk.
+        let dir2 = TempDir::new("iptv-none");
+        let fetch2 = FakeFetch::replies([
+            Reply::Bytes(b"#EXTINF:-1,Direct\nhttps://streams.example/direct\n".to_vec()),
+            Reply::Bytes(vec![b'x'; (IPTV_MAX_BYTES + 1) as usize]),
+        ]);
+        let list2 = iptv::List::Country("be".into());
+        let (direct, stale) = load_iptv_cached(&fetch2, None, &list2, &opts).unwrap();
+        assert_eq!((direct[0].name.as_str(), stale), ("Direct", false));
+        assert_eq!(fetch2.calls().len(), 1);
+        assert_eq!(fs::read_dir(&dir2.0).unwrap().count(), 0, "no cache file is written");
+        assert_eq!(load_iptv_cached(&fetch2, None, &list2, &opts), Err(Error::Net(NetError::TooBig)));
     }
 
     #[test]

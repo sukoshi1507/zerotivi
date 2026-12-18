@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! ZeroTivi: internet TV and radio for the CardputerZero.
 //!
-//!   zerotivi [--lang fr|en|ja|zh] [--demo home|starting|confirm|external|notice --png OUT.png]
+//!   zerotivi [--lang fr|en|ja|zh] [--demo home|starting|confirm|external|notice|loading|error --png OUT.png]
 //!
-//! `--demo SCENE --png` renders a screen to a file and exits (no display, no keyboard, no settings read).
-//! `E` switches to the external screen of the display kit (see `ext.rs`).
+//! `--demo SCENE --png` renders a screen to a file and exits (no display, no keyboard, no settings read, no network,
+//! no disk cache). `E` switches to the external screen of the display kit (see `ext.rs`). The TV tab asks iptv-org
+//! for the country's list on a worker thread (see `tv.rs`).
 
 mod app;
 mod ext;
@@ -12,11 +13,14 @@ mod fb;
 mod gh0st;
 mod input;
 mod net;
+mod tv;
 
 use app::{sample_channels, App, Intent};
 use input::{Key, KeyRouter, Keypad, Routed};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zerotivi_core::settings::{Output, Settings};
 use zerotivi_ui::i18n::Str;
@@ -50,14 +54,18 @@ fn main() {
     let demo = args.iter().any(|a| a == "--demo");
     let scene = arg_value(&args, "--demo");
     let status = match scene.as_deref() {
-        None | Some("home") => Status::None,
+        None | Some("home" | "loading" | "error") => Status::None,
         Some("starting") => Status::Starting,
         Some("confirm") => Status::Confirm,
         Some("external") => Status::ExternalOn,
         Some("notice") => Status::Notice(Str::NoticeBusy),
-        Some(_) => fail("--demo home|starting|confirm|external|notice"),
+        Some(_) => fail("--demo home|starting|confirm|external|notice|loading|error"),
     };
     let png = arg_value(&args, "--png");
+    // The demo only draws a screen: it never reads the network or the cache, so it needs an output file.
+    if demo && png.is_none() {
+        fail("--demo needs --png OUT.png (the demo never uses the network)");
+    }
     // A capture is deterministic: fixed language unless --lang says otherwise, and the default settings.
     let capture = png.is_some() || demo;
     let lang = match arg_value(&args, "--lang") {
@@ -66,8 +74,15 @@ fn main() {
         None => Lang::from_code(&std::env::var("LANG").unwrap_or_default()),
     };
     let settings = if capture { Settings::default() } else { load_settings() };
-    let mut app = App::new(lang, settings.arrows, sample_channels());
+    // The demo never touches the network or the cache: its TV list is the invented samples, or empty while loading.
+    let channels = if scene.as_deref() == Some("loading") { Vec::new() } else { sample_channels() };
+    let mut app = App::new(lang, settings.arrows, channels);
     app.set_status(status);
+    match scene.as_deref() {
+        Some("loading") => app.set_loading(true),
+        Some("error") => app.set_notice(Some(Str::NoticeNoNetwork)),
+        _ => {}
+    }
     let fonts = Fonts::load(app.lang).unwrap_or_else(|e| fail(&e));
     if let Some(out) = png {
         // These screens have no animation: the same arguments give the same pixels at any time.
@@ -168,6 +183,13 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
         external.start(Instant::now());
         sync_settings(&mut settings, &external);
     }
+    // The TV list: one worker thread, cancelled on quit, woken through a pipe so the loop never waits on the network.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut tv = tv::Tv::new(Box::new(net::Curl::new(Arc::clone(&cancel))), net::Cache::from_env(), cancel);
+    let country = tv::country_code(settings.country.as_deref(), tv::locale_from_env().as_deref(), app.lang);
+    eprintln!("zerotivi {}: TV list: country={country}", t());
+    app.set_loading(true);
+    tv.load(&country);
     while !app.want_quit && !gh0st::quit_requested() {
         let now = Instant::now();
         match shell.follow(now, &mut keypads, &mut router, Keypad::discover) {
@@ -209,6 +231,20 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
             eprintln!("zerotivi {}: external screen: {:?}", t(), external.status());
             sync_settings(&mut settings, &external);
         }
+        while let Some(result) = tv.poll() {
+            match &result {
+                Ok(loaded) => {
+                    eprintln!(
+                        "zerotivi {}: TV list: {} channels{}",
+                        t(),
+                        loaded.entries.len(),
+                        if loaded.stale { " (stale cache)" } else { "" }
+                    );
+                }
+                Err(reason) => eprintln!("zerotivi {}: TV list unavailable: {reason:?}", t()),
+            }
+            app.apply_load(result);
+        }
         let status = external.status();
         if status == Status::Starting && !matches!(app.status(), Status::Starting) {
             eprintln!("zerotivi {}: showing the starting line", t());
@@ -222,14 +258,19 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
             external.present(&canvas.to_rgb565(), Instant::now());
             sync_settings(&mut settings, &external);
         }
-        if external.busy() {
-            // A request is in the worker: include its wake pipe so the answer is handled at once.
+        let ext_busy = external.busy();
+        let tv_busy = tv.loading();
+        if ext_busy || tv_busy {
+            // A request is in a worker: include its wake pipe so the answer is handled at once.
             // Without a pipe (creation failed) poll briefly; when idle the shell's pace still applies.
             let mut fds: Vec<RawFd> = keypads.iter().map(Keypad::fd).collect();
             fds.extend(shell.link.fd());
-            let has_wake = external.wake_fd().is_some();
-            fds.extend(external.wake_fd());
-            let poll = if has_wake { Duration::from_millis(200) } else { Duration::from_millis(20) };
+            let ext_wake = external.wake_fd();
+            let tv_wake = tv.wake_fd();
+            fds.extend(ext_wake);
+            fds.extend(tv_wake);
+            let missing_wake = (ext_busy && ext_wake.is_none()) || (tv_busy && tv_wake.is_none());
+            let poll = if missing_wake { Duration::from_millis(20) } else { Duration::from_millis(200) };
             let poll = external.deadline(now).map_or(poll, |d| d.min(poll));
             gh0st::wait(&fds, poll);
         } else {
@@ -240,6 +281,7 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
             }
         }
     }
+    tv.shutdown();
     external.shutdown();
     // leave a black screen rather than the last picture
     canvas.fill_rect(0, 0, SCREEN_W, SCREEN_H, 0);

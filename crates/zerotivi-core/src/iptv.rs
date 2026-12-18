@@ -76,6 +76,16 @@ pub struct Options {
     pub hide_not_24_7: bool,
 }
 
+/// The built-in screen is 320x170: the tallest picture worth asking for there (a ceiling for now, easy to change).
+pub const SCREEN_MAX_HEIGHT: u32 = 480;
+
+impl Options {
+    /// The options used for the TV list on the built-in screen: drop geo-blocked streams, keep not-24/7 ones.
+    pub fn for_screen() -> Self {
+        Self { max_height: SCREEN_MAX_HEIGHT, hide_geo_blocked: true, hide_not_24_7: false }
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self { max_height: 720, hide_geo_blocked: true, hide_not_24_7: false }
@@ -193,6 +203,22 @@ mod tests {
         let o = Options::default();
         assert_eq!(tidy(vec![e("X (1080p)", Some("x")), e("X", Some("x"))], &o)[0].name, "X");
         assert_eq!(tidy(vec![e("X", Some("x")), e("X (480p)", Some("x"))], &o)[0].name, "X (480p)");
+    }
+
+    #[test]
+    fn the_screen_options_keep_one_stream_per_channel_up_to_the_ceiling() {
+        let o = Options::for_screen();
+        assert_eq!(SCREEN_MAX_HEIGHT, 480);
+        assert_eq!((o.max_height, o.hide_geo_blocked, o.hide_not_24_7), (480, true, false));
+        let list = vec![
+            e("A [Geo-blocked]", None),
+            e("B [Not 24/7]", None),
+            e("X (1080p)", Some("x")),
+            e("X (480p)", Some("x")),
+            e("X (360p)", Some("x")),
+        ];
+        let kept: Vec<_> = tidy(list, &o).into_iter().map(|x| x.name).collect();
+        assert_eq!(kept, ["B [Not 24/7]", "X (480p)"]);
     }
 
     #[test]

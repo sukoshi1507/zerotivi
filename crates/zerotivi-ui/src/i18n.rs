@@ -69,6 +69,11 @@ strings! {
     HintTab: "onglet", "tab", "タブ", "标签";
     HintQuit: "quitter", "quit", "終了", "退出";
     NoChannels: "Aucune chaîne", "No channels", "チャンネルなし", "没有频道";
+    Loading: "Chargement…", "Loading…", "読み込み中…", "加载中…";
+    NoticeNoNetwork: "Réseau indisponible", "Network unavailable", "ネットワークに接続できません", "网络不可用";
+    NoticeCurlMissing: "curl introuvable", "curl not found", "curl が見つかりません", "找不到 curl";
+    NoticeNoChannels: "Aucune chaîne iptv-org", "No iptv-org channels", "iptv-org のチャンネルなし", "没有 iptv-org 频道";
+    NoticeStale: "Liste en cache (hors ligne)", "Cached list (offline)", "キャッシュのリスト（オフライン）", "缓存列表（离线）";
     HintExt: "écran ext.", "ext. screen", "外部", "外屏";
     HintYes: "oui", "yes", "はい", "是";
     HintNo: "non", "no", "いいえ", "否";

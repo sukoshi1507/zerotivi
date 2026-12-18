@@ -2,11 +2,13 @@
 //! Application state and keys of the first ZeroTivi screen: tabs, channel selection and quitting.
 //! It does no I/O and starts nothing; the main loop owns the screen and the keyboard.
 
+use zerotivi_core::iptv;
 use zerotivi_core::m3u::Entry;
-use zerotivi_ui::i18n::Lang;
+use zerotivi_ui::i18n::{Lang, Str};
 use zerotivi_ui::screens::{Status, View};
 
 use crate::input::Key;
+use crate::tv::{Loaded, Reason};
 
 /// Six invented example channels: no real broadcaster, no real stream address.
 pub const SAMPLE_M3U: &str = "\
@@ -85,7 +87,15 @@ pub struct App {
     pub selected: usize,
     /// Up, down, left, right (`arrows=` of `settings.ini`).
     arrows: [char; 4],
+    /// The TV tab's list: empty while the first iptv-org answer has not arrived.
     channels: Vec<Entry>,
+    /// The invented sample list of the other tabs.
+    samples: Vec<Entry>,
+    loading: bool,
+    /// A message about the TV list: cache or failure reason, kept until the next answer.
+    notice: Option<Str>,
+    /// The last channel picked with Enter (name and quality, no playback yet).
+    pick: Option<String>,
     status: Status,
     intent: Option<Intent>,
     dirty: bool,
@@ -93,11 +103,84 @@ pub struct App {
 
 impl App {
     pub fn new(lang: Lang, arrows: [char; 4], channels: Vec<Entry>) -> Self {
-        Self { lang, want_quit: false, tab: Tab::Tv, selected: 0, arrows, channels, status: Status::None, intent: None, dirty: true }
+        Self {
+            lang,
+            want_quit: false,
+            tab: Tab::Tv,
+            selected: 0,
+            arrows,
+            channels,
+            samples: sample_channels(),
+            loading: false,
+            notice: None,
+            pick: None,
+            status: Status::None,
+            intent: None,
+            dirty: true,
+        }
     }
 
     pub fn view(&self) -> View<'_> {
-        View { status: self.status, lang: self.lang, tab: self.tab.index(), selected: self.selected, channels: &self.channels }
+        View {
+            status: self.status,
+            lang: self.lang,
+            tab: self.tab.index(),
+            selected: self.selected,
+            channels: &self.channels,
+            samples: &self.samples,
+            loading: self.loading,
+            notice: self.notice,
+            pick: self.pick.as_deref(),
+        }
+    }
+
+    /// The TV list is being fetched; an existing list stays on screen.
+    pub fn set_loading(&mut self, loading: bool) {
+        if loading != self.loading {
+            self.loading = loading;
+            self.dirty = true;
+        }
+    }
+
+    /// A message about the TV list (`None` clears it).
+    pub fn set_notice(&mut self, notice: Option<Str>) {
+        if notice != self.notice {
+            self.notice = notice;
+            self.dirty = true;
+        }
+    }
+
+    /// The TV worker answered: on success the list is replaced (a stale cached copy says so in the notice);
+    /// on failure whatever list is shown stays and the reason is put in the notice.
+    pub fn apply_load(&mut self, result: Result<Loaded, Reason>) {
+        self.loading = false;
+        self.pick = None;
+        match result {
+            Ok(loaded) => {
+                self.channels = loaded.entries;
+                self.clamp_selection();
+                self.notice = loaded.stale.then_some(Str::NoticeStale);
+            }
+            Err(reason) => self.notice = Some(reason.notice()),
+        }
+        self.dirty = true;
+    }
+
+    fn current_channels(&self) -> &[Entry] {
+        if self.tab == Tab::Tv {
+            &self.channels
+        } else {
+            &self.samples
+        }
+    }
+
+    fn clamp_selection(&mut self) {
+        let len = self.current_channels().len();
+        if len == 0 {
+            self.selected = 0;
+        } else if self.selected >= len {
+            self.selected = len - 1;
+        }
     }
 
     /// What the external-screen switch has to say (set by the main loop). A change redraws.
@@ -134,7 +217,7 @@ impl App {
     }
 
     fn move_selection(&mut self, down: bool) {
-        let len = self.channels.len();
+        let len = self.current_channels().len();
         if len == 0 {
             return;
         }
@@ -149,6 +232,7 @@ impl App {
         let next = if forward { self.tab.next() } else { self.tab.prev() };
         if next != self.tab {
             self.tab = next;
+            self.clamp_selection();
             self.dirty = true;
         }
     }
@@ -165,6 +249,9 @@ impl App {
             }
             return;
         }
+        if self.pick.take().is_some() {
+            self.dirty = true;
+        }
         match self.direction(key) {
             Key::Char('e' | 'E') => self.intent = Some(Intent::ToggleExt),
             Key::Esc => {
@@ -176,8 +263,24 @@ impl App {
             Key::Right => self.switch_tab(true),
             Key::Up => self.move_selection(false),
             Key::Down => self.move_selection(true),
+            Key::Enter => {
+                let label = self.current_channels().get(self.selected).map(pick_label);
+                if let Some(label) = label {
+                    self.pick = Some(label);
+                    self.dirty = true;
+                }
+            }
             _ => {}
         }
+    }
+}
+
+/// "Name (720p)": the tags and quality dropped from the name, then the quality put back when known.
+fn pick_label(e: &Entry) -> String {
+    let name = iptv::clean_name(&e.name);
+    match iptv::quality(&e.name) {
+        Some(height) => format!("{name} ({height}p)"),
+        None => name,
     }
 }
 
@@ -301,10 +404,84 @@ mod tests {
         a.on_key(Key::Down);
         a.on_key(Key::Up);
         a.on_key(Key::Enter);
+        assert!(a.view().pick.is_none());
         a.on_key(Key::Char('m'));
         assert_eq!(a.selected, 0);
         assert!(!a.want_quit);
         a.on_key(Key::Esc);
         assert!(a.want_quit);
+    }
+
+    fn entry(name: &str) -> Entry {
+        Entry { name: name.into(), url: format!("https://streams.example/{}", name.len()), ..Default::default() }
+    }
+
+    #[test]
+    fn selecting_a_channel_shows_its_name_and_quality_until_the_next_key() {
+        let channels = vec![entry("Alpha News (720p) [Geo-blocked]"), entry("Plain Channel")];
+        let mut a = App::new(Lang::En, Settings::default().arrows, channels);
+        a.on_key(Key::Enter);
+        assert!(a.take_dirty());
+        assert_eq!(a.view().pick, Some("Alpha News (720p)"));
+        a.on_key(Key::Down);
+        assert_eq!(a.view().pick, None, "a move clears the picked line");
+        a.on_key(Key::Enter);
+        assert_eq!(a.view().pick, Some("Plain Channel"));
+        a.on_key(Key::Tab);
+        assert_eq!(a.view().pick, None);
+    }
+
+    #[test]
+    fn the_list_notices_say_loading_stale_cache_and_failure() {
+        let mut a = App::new(Lang::En, Settings::default().arrows, Vec::new());
+        assert!(!a.view().loading);
+        assert!(a.view().channels.is_empty());
+        a.set_loading(true);
+        assert!(a.take_dirty());
+        assert!(a.view().loading);
+        assert_eq!(a.view().notice, None);
+
+        let entries = vec![entry("One (480p)"), entry("Two")];
+        a.apply_load(Ok(Loaded { entries: entries.clone(), stale: false }));
+        assert_eq!((a.view().loading, a.view().notice), (false, None));
+        assert_eq!(a.view().channels, entries.as_slice());
+        assert!(a.take_dirty());
+
+        a.apply_load(Ok(Loaded { entries: entries.clone(), stale: true }));
+        assert_eq!(a.view().notice, Some(Str::NoticeStale));
+
+        // A failure keeps the list that is shown and names the reason.
+        a.apply_load(Err(Reason::NoNetwork));
+        assert_eq!(a.view().channels, entries.as_slice());
+        assert_eq!(a.view().notice, Some(Str::NoticeNoNetwork));
+        a.apply_load(Err(Reason::CurlMissing));
+        assert_eq!(a.view().notice, Some(Str::NoticeCurlMissing));
+        a.apply_load(Err(Reason::NoChannels));
+        assert_eq!(a.view().notice, Some(Str::NoticeNoChannels));
+
+        // The other tabs still show the invented samples.
+        a.on_key(Key::Tab);
+        assert_eq!(a.tab, Tab::Retro);
+        assert_eq!(a.view().samples.len(), 6);
+        assert_eq!(a.view().channels.len(), 2);
+    }
+
+    #[test]
+    fn five_thousand_channels_move_without_slowdown() {
+        let channels: Vec<Entry> = (0..5000).map(|i| entry(&format!("Channel {i:05} (480p)"))).collect();
+        let mut a = App::new(Lang::En, Settings::default().arrows, channels);
+        let started = std::time::Instant::now();
+        for _ in 0..4999 {
+            a.on_key(Key::Down);
+        }
+        assert_eq!(a.selected, 4999);
+        a.on_key(Key::Down);
+        assert_eq!(a.selected, 0, "wraps around");
+        a.on_key(Key::Up);
+        assert_eq!(a.selected, 4999);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+        // Switching tab clamps the selection to the other list (6 samples).
+        a.on_key(Key::Tab);
+        assert_eq!(a.selected, 5);
     }
 }

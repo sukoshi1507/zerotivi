@@ -28,3 +28,9 @@ Work in progress, not released: the app only shows its home screen and there is 
 - `packaging/build-deb.sh`: `ZeroTivi_0.1.0_rev1_arm64.deb` with both binaries, the launcher entry and a provisional icon.
 - `zerotivi-core`: M3U lists, the Retro TV schedule (same programme on every device at the same minute), Internet Archive
   and iptv-org helpers, settings.
+- TV tab wired to iptv-org (2026-12-18): `tv.rs` picks the country (settings, else locale, else language), loads
+  `countries/<cc>.m3u` with bounded `curl` + cache on one worker thread (cancel flag, wake pipe, latest request wins),
+  `iptv::Options::for_screen()` (max height 480, hide geo-blocked, keep not-24/7), windowed list for thousands of
+  entries, "Chargement…" / network / curl / no-channels / stale-cache notices, Enter shows name and quality.
+  `--demo loading|error` added; `screenshot/{loading,error}_{fr,ja}.png` rendered. Verified by tests with a fake
+  `Fetch` only: real `curl`, real iptv-org servers, 5000-row phone feel and the device are NOT checked.
