@@ -10,10 +10,11 @@ use zerotivi_core::iptv;
 use zerotivi_core::m3u::Entry;
 use zerotivi_core::retro::{self as retro_core, Schedule};
 use zerotivi_ui::i18n::{Lang, Str};
-use zerotivi_ui::screens::{Picker, RetroGuide, RetroNext, Status, View, BROWSE_TAB};
+use zerotivi_ui::screens::{Picker, PlaybackView, RetroGuide, RetroNext, Status, View, BROWSE_TAB};
 
 use crate::content::Content;
 use crate::input::Key;
+use crate::player::{self, State as PlayerState};
 use crate::retro::RetroAnswer;
 use crate::tv::{Loaded, Reason};
 
@@ -89,6 +90,17 @@ pub enum Intent {
     Load(iptv::List),
     /// Fetch the Retro schedule of the channel at this index in `Content.retro` (the app is already marked as loading).
     LoadRetro { index: usize, channel: retro_core::Channel },
+    /// Enter on a TV, Radio or Browse row: play this address (`audio_only` on Radio or an audio URL).
+    Play { name: String, url: String, audio_only: bool },
+    /// Esc while playing: stop the player and go back to the list (it does not quit the app).
+    StopPlayback,
+}
+
+/// The playback shown on top of the list: its name, the player's latest state and latest RGB565LE frame.
+struct Playback {
+    name: String,
+    state: PlayerState,
+    frame: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,8 +138,10 @@ pub struct App {
     loading: bool,
     /// A message about the Browse list: cache or failure reason, kept until the next answer.
     notice: Option<Str>,
-    /// The last channel picked with Enter (name and quality, no playback yet).
+    /// The last channel picked with Enter on Favs (name and quality, no playback).
     pick: Option<String>,
+    /// The current playback session, if any; the main loop mirrors the player's state and frames here.
+    playback: Option<Playback>,
     picker: Option<PickerState>,
     status: Status,
     intent: Option<Intent>,
@@ -190,6 +204,7 @@ impl App {
             loading: false,
             notice: None,
             pick: None,
+            playback: None,
             picker: None,
             status: Status::None,
             intent: None,
@@ -211,6 +226,7 @@ impl App {
         let browse = self.tab == Tab::Browse;
         let retro = self.tab == Tab::Retro;
         let selected = self.selected();
+        let play = self.playback.as_ref().map(|pb| PlaybackView { name: &pb.name, state: pb.state.label(), frame: pb.frame.as_deref() });
         View {
             status: self.status,
             lang: self.lang,
@@ -230,6 +246,7 @@ impl App {
             retro_loading: retro && self.retro_pending == Some(selected),
             retro_notice: if retro { self.retro_notice() } else { None },
             retro_open: retro && self.retro_open,
+            play,
         }
     }
 
@@ -293,6 +310,29 @@ impl App {
             Err(reason) => self.retro_error = Some((index, reason.notice())),
         }
         self.dirty = true;
+    }
+
+    /// True while a playback session is on screen (even if it failed: Esc returns to the list).
+    pub fn is_playing(&self) -> bool {
+        self.playback.is_some()
+    }
+
+    /// Mirrors the player state into the playback screen; a change redraws.
+    pub fn set_play_state(&mut self, state: PlayerState) {
+        if let Some(pb) = self.playback.as_mut() {
+            if pb.state != state {
+                pb.state = state;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Shows the latest frame (raw RGB565LE) of the current playback.
+    pub fn set_frame(&mut self, frame: Vec<u8>) {
+        if let Some(pb) = self.playback.as_mut() {
+            pb.frame = Some(frame);
+            self.dirty = true;
+        }
     }
 
     /// The worker answered: on success the list is replaced (a stale cached copy says so in the notice);
@@ -480,6 +520,15 @@ impl App {
             self.on_picker_key(key);
             return;
         }
+        // While a playback is on screen only Esc counts: it stops playback and does not quit the app.
+        if self.playback.is_some() {
+            if key == Key::Esc {
+                self.playback = None;
+                self.intent = Some(Intent::StopPlayback);
+                self.dirty = true;
+            }
+            return;
+        }
         if self.pick.take().is_some() {
             self.dirty = true;
         }
@@ -501,20 +550,33 @@ impl App {
             Key::Right => self.switch_tab(true),
             Key::Up => self.move_selection(false),
             Key::Down => self.move_selection(true),
-            Key::Enter => {
-                if self.tab == Tab::Retro {
+            Key::Enter => match self.tab {
+                Tab::Tv | Tab::Radio | Tab::Browse => {
+                    if let Some(e) = self.current_list().get(self.selected()).cloned() {
+                        if !e.url.trim().is_empty() {
+                            let name = pick_label(&e);
+                            let audio_only = self.tab == Tab::Radio || player::looks_audio_only(&e.url);
+                            self.playback = Some(Playback { name: name.clone(), state: PlayerState::Starting, frame: None });
+                            self.intent = Some(Intent::Play { name, url: e.url, audio_only });
+                            self.dirty = true;
+                        }
+                    }
+                }
+                // Retro rows have no stream address: Enter opens or closes the schedule panel.
+                Tab::Retro => {
                     if !self.current_list().is_empty() {
                         self.retro_open = !self.retro_open;
                         self.dirty = true;
                     }
-                } else {
-                    let label = self.current_list().get(self.selected()).map(pick_label);
-                    if let Some(label) = label {
+                }
+                // Favs keeps the invented samples: Enter only shows the picked name and quality.
+                Tab::Favs => {
+                    if let Some(label) = self.current_list().get(self.selected()).map(pick_label) {
                         self.pick = Some(label);
                         self.dirty = true;
                     }
                 }
-            }
+            },
             _ => {}
         }
     }
@@ -700,17 +762,107 @@ mod tests {
     }
 
     #[test]
-    fn selecting_a_channel_shows_its_name_and_quality_until_the_next_key() {
-        let mut a = app_with_tv(vec![entry("Alpha News (720p) [Geo-blocked]"), entry("Plain Channel")]);
+    fn enter_on_tv_starts_playback_and_esc_stops_it_without_quitting() {
+        let first = entry("Alpha News (720p) [Geo-blocked]");
+        let first_url = first.url.clone();
+        let mut a = app_with_tv(vec![first, entry("Plain Channel")]);
+        a.take_dirty();
         a.on_key(Key::Enter);
         assert!(a.take_dirty());
-        assert_eq!(a.view().pick, Some("Alpha News (720p)"));
+        assert_eq!(a.take_intent(), Some(Intent::Play { name: "Alpha News (720p)".into(), url: first_url, audio_only: false }));
+        let v = a.view();
+        let play = v.play.expect("the playback screen is shown");
+        assert_eq!(play.name, "Alpha News (720p)");
+        assert_eq!(play.state, Str::PlayStarting);
+        assert!(play.frame.is_none());
+        assert_eq!(a.take_intent(), None);
+        // While playing, other keys do nothing; Esc stops playback and does not quit the app.
         a.on_key(Key::Down);
-        assert_eq!(a.view().pick, None, "a move clears the picked line");
-        a.on_key(Key::Enter);
-        assert_eq!(a.view().pick, Some("Plain Channel"));
         a.on_key(Key::Tab);
-        assert_eq!(a.view().pick, None);
+        assert_eq!(a.selected(), 0);
+        assert_eq!(a.tab, Tab::Tv);
+        a.on_key(Key::Esc);
+        assert_eq!(a.take_intent(), Some(Intent::StopPlayback));
+        assert!(!a.want_quit, "Esc only stopped playback");
+        assert!(a.view().play.is_none());
+        assert!(a.take_dirty());
+        a.on_key(Key::Esc);
+        assert!(a.want_quit);
+    }
+
+    #[test]
+    fn radio_plays_without_video_and_tv_audio_urls_are_audio_only() {
+        let url = "https://radio.example/live.m3u8".to_string();
+        let radio = Entry { name: "Radio One".into(), url: url.clone(), ..Default::default() };
+        let a = Content { radio: vec![radio], ..Default::default() };
+        let mut a = App::new(Lang::En, Settings::default().arrows, a, "fr");
+        for _ in 0..2 {
+            a.on_key(Key::Tab);
+        }
+        assert_eq!(a.tab, Tab::Radio);
+        a.on_key(Key::Enter);
+        assert_eq!(a.take_intent(), Some(Intent::Play { name: "Radio One".into(), url, audio_only: true }));
+        assert!(a.view().play.is_some());
+
+        let mp3 = Entry { name: "Radio MP3".into(), url: "https://radio.example/live.mp3".into(), ..Default::default() };
+        let mut b = app_with_tv(vec![mp3]);
+        b.on_key(Key::Enter);
+        assert_eq!(
+            b.take_intent(),
+            Some(Intent::Play { name: "Radio MP3".into(), url: "https://radio.example/live.mp3".into(), audio_only: true })
+        );
+        let video = entry("Plain Channel");
+        let mut c = app_with_tv(vec![video]);
+        c.on_key(Key::Enter);
+        assert!(matches!(c.take_intent(), Some(Intent::Play { audio_only: false, .. })));
+    }
+
+    #[test]
+    fn enter_on_retro_never_plays_and_favs_keeps_the_picked_name() {
+        let mut a = app();
+        a.on_key(Key::Tab);
+        assert_eq!(a.tab, Tab::Retro);
+        a.take_intent(); // the schedule request of the tab
+        a.on_key(Key::Enter);
+        assert_eq!(a.take_intent(), None, "Enter opens the schedule panel, it plays nothing");
+        assert!(a.view().play.is_none());
+        a.on_key(Key::Esc); // closes the panel
+        assert!(!a.want_quit);
+        // Favs still shows the picked sample name (Left avoids the Browse tab and its fetch).
+        a.on_key(Key::Left);
+        a.on_key(Key::Left);
+        assert_eq!(a.tab, Tab::Favs);
+        a.take_dirty();
+        a.on_key(Key::Enter);
+        assert!(a.take_dirty());
+        assert_eq!(a.view().pick, Some("Atelier Cinéma"));
+        assert_eq!(a.take_intent(), None);
+        assert!(a.view().play.is_none());
+    }
+
+    #[test]
+    fn the_playback_state_and_frames_follow_the_player() {
+        let mut a = app_with_tv(vec![entry("Plain Channel")]);
+        a.on_key(Key::Enter);
+        a.take_intent();
+        a.take_dirty();
+        a.set_play_state(PlayerState::Playing);
+        assert!(a.take_dirty());
+        assert_eq!(a.view().play.unwrap().state, Str::PlayPlaying);
+        a.set_play_state(PlayerState::Playing);
+        assert!(!a.take_dirty(), "the same state does not redraw");
+        a.set_play_state(PlayerState::Failed(player::Failure::FfmpegMissing));
+        assert!(a.take_dirty());
+        assert_eq!(a.view().play.unwrap().state, Str::NoticeFfmpegMissing);
+        let frame = vec![0xAA; 8];
+        a.set_frame(frame.clone());
+        assert!(a.take_dirty());
+        assert_eq!(a.view().play.unwrap().frame, Some(frame.as_slice()));
+        // Esc leaves a failed playback screen too.
+        a.on_key(Key::Esc);
+        assert_eq!(a.take_intent(), Some(Intent::StopPlayback));
+        assert!(!a.want_quit);
+        assert!(!a.is_playing());
     }
 
     #[test]

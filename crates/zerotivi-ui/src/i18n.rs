@@ -93,6 +93,11 @@ strings! {
     StartingExt: "Écran externe en préparation…", "Starting external screen…", "外部画面を準備中…", "正在准备外接屏幕…";
     NoticeUnavailable: "Écran externe indisponible", "External screen unavailable", "外部画面を使えません", "外接屏幕不可用";
     NoticeBusy: "Écran externe déjà utilisé", "External screen already in use", "外部画面は使用中です", "外接屏幕正在使用";
+    NoticeFfmpegMissing: "ffmpeg introuvable", "ffmpeg not found", "ffmpeg が見つかりません", "找不到 ffmpeg";
+    PlayStarting: "Démarrage…", "Starting…", "開始中…", "启动中…";
+    PlayPlaying: "Lecture", "Playing", "再生中", "播放中";
+    PlayStopped: "Arrêté", "Stopped", "停止", "已停止";
+    PlayFailed: "Échec de lecture", "Playback failed", "再生できません", "播放失败";
     NoticeLost: "Écran externe perdu", "External screen lost", "外部画面が切れました", "外接屏幕已断开";
     NoticeBack: "Écran interne", "Built-in screen", "本体画面", "内置屏幕";
 }

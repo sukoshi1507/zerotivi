@@ -93,6 +93,32 @@ impl Canvas {
         self.px.iter().flat_map(|&c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]).collect()
     }
 
+    /// Draws raw little-endian RGB565 pixels (`w` x `h`) at (x, y), clipped to the canvas.
+    pub fn put_rgb565(&mut self, x: i32, y: i32, w: i32, h: i32, data: &[u8]) {
+        if w <= 0 || h <= 0 || data.len() < (w as usize) * (h as usize) * 2 {
+            return;
+        }
+        for yy in 0..h {
+            let cy = y + yy;
+            if cy < 0 || cy >= self.h {
+                continue;
+            }
+            for xx in 0..w {
+                let cx = x + xx;
+                if cx < 0 || cx >= self.w {
+                    continue;
+                }
+                let i = ((yy * w + xx) as usize) * 2;
+                let p = u16::from_le_bytes([data[i], data[i + 1]]);
+                let r = ((p >> 11) & 0x1F) as u32;
+                let g = ((p >> 5) & 0x3F) as u32;
+                let b = (p & 0x1F) as u32;
+                let rgb = ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+                self.px[(cy * self.w + cx) as usize] = rgb;
+            }
+        }
+    }
+
     /// RGB565, little-endian, row-major: the format of the CardputerZero framebuffer.
     pub fn to_rgb565(&self) -> Vec<u8> {
         self.px
