@@ -329,6 +329,7 @@ pub fn footer_hints(lang: Lang, tab: usize) -> Vec<(&'static str, &'static str)>
         vec![
             ("↑↓", tr(lang, Str::HintMove)),
             ("Tab", tr(lang, Str::HintTab)),
+            ("B", tr(lang, Str::HintFav)),
             ("E", tr(lang, Str::HintExt)),
             ("Esc", tr(lang, Str::HintQuit)),
         ]

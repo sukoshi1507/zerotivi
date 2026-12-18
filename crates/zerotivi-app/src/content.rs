@@ -16,6 +16,8 @@ const RADIO_M3U: &str = include_str!("../../../data/radio.m3u");
 pub struct Content {
     pub tv: Vec<Entry>,
     pub radio: Vec<Entry>,
+    /// The user's favourites (`favourites.m3u`; no built-in list).
+    pub favs: Vec<Entry>,
     /// The Retro channels as list rows: name and group; the address stays empty (the Archive query is not an address).
     pub retro: Vec<Entry>,
     /// The Retro channels with their Internet Archive query, in the same order as `retro`.
@@ -49,7 +51,8 @@ impl Content {
         let read = |name: &str| dir.and_then(|d| std::fs::read_to_string(d.join(name)).ok());
         let retro_channels = retro_list(read("retro.txt"), RETRO_TXT);
         let retro = retro_channels.iter().map(retro_channel_row).collect();
-        Self { tv: playlist(read("channels.m3u"), TV_M3U), radio: playlist(read("radio.m3u"), RADIO_M3U), retro, retro_channels }
+        let favs = read("favourites.m3u").map(|t| playlist(Some(t), "")).unwrap_or_default();
+        Self { tv: playlist(read("channels.m3u"), TV_M3U), radio: playlist(read("radio.m3u"), RADIO_M3U), favs, retro, retro_channels }
     }
 
     /// The Retro channel at `index` (with its Archive query), aligned with `retro`.
@@ -82,6 +85,19 @@ mod tests {
         assert_eq!(l[0].name, "One");
         assert!(playlist(Some("garbage".into()), TV_M3U).len() >= 60, "an unreadable file falls back");
         assert!(playlist(None, TV_M3U).len() >= 60);
+    }
+
+    #[test]
+    fn favourites_come_from_the_users_file_only() {
+        assert!(Content::load(None).favs.is_empty());
+        let dir = std::env::temp_dir().join(format!("zerotivi-favs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("favourites.m3u"), "#EXTM3U\n#EXTINF:-1 tvg-id=\"audio\",FIP\nhttps://fip.example/x\nnot a stream\n")
+            .unwrap();
+        let favs = Content::load(Some(&dir)).favs;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(favs.len(), 1);
+        assert_eq!((favs[0].name.as_str(), favs[0].tvg_id.as_deref()), ("FIP", Some("audio")));
     }
 
     #[test]

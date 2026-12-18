@@ -19,27 +19,8 @@ use crate::player::{self, State as PlayerState};
 use crate::retro::RetroAnswer;
 use crate::tv::{Loaded, Reason};
 
-/// Six invented example channels: no real broadcaster, no real stream address.
-pub const SAMPLE_M3U: &str = "\
-#EXTM3U
-#EXTINF:-1 tvg-id=\"atelier.demo\" group-title=\"Exemple\",Atelier Cinéma
-https://atelier.example/live.m3u8
-#EXTINF:-1 tvg-id=\"jardin.demo\" group-title=\"Exemple\",Jardin des Sons
-https://jardin.example/live.m3u8
-#EXTINF:-1 tvg-id=\"horloge.demo\" group-title=\"Exemple\",Horloge Douce
-https://horloge.example/live.m3u8
-#EXTINF:-1 tvg-id=\"mappemonde.demo\" group-title=\"Exemple\",Mappemonde
-https://mappemonde.example/live.m3u8
-#EXTINF:-1 tvg-id=\"cuisine.demo\" group-title=\"Exemple\",Cuisine Céleste
-https://cuisine.example/live.m3u8
-#EXTINF:-1 tvg-id=\"etoiles.demo\" group-title=\"Exemple\",Étoiles du Soir
-https://etoiles.example/live.m3u8
-";
-
-/// The built-in list, parsed by [`zerotivi_core::m3u`].
-pub fn sample_channels() -> Vec<Entry> {
-    zerotivi_core::m3u::parse_str(SAMPLE_M3U)
-}
+/// What marks a favourite as audio only in `favourites.m3u` (its `tvg-id`), for stations that do not look like audio.
+const AUDIO_MARK: &str = "audio";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -89,6 +70,8 @@ pub enum Intent {
     Answer(bool),
     /// Fetch this iptv-org list for the Browse tab (the app is already marked as loading).
     Load(iptv::List),
+    /// The favourites changed: write them (in this order) to `favourites.m3u`.
+    SaveFavourites(Vec<Entry>),
     /// Fetch these Radio Browser stations for the Browse tab (the app is already marked as loading).
     LoadRadio(radio::Query),
     /// Fetch the Retro schedule of the channel at this index in `Content.retro` (the app is already marked as loading).
@@ -153,7 +136,7 @@ pub struct App {
     /// The Browse list was asked for (it is fetched when the tab is first shown, not at start).
     browse_asked: bool,
     /// The invented sample list of the Favs tab.
-    samples: Vec<Entry>,
+    favs: Vec<Entry>,
     loading: bool,
     /// A message about the Browse list: cache or failure reason, kept until the next answer.
     notice: Option<Str>,
@@ -223,6 +206,7 @@ impl App {
     /// Like [`App::new`], with an injected clock returning Unix seconds (tests use a fixed time).
     pub fn with_clock(lang: Lang, arrows: [char; 4], content: Content, country: &str, clock: impl Fn() -> i64 + 'static) -> Self {
         let last_clock = clock();
+        let favs = content.favs.clone();
         Self {
             lang,
             want_quit: false,
@@ -235,7 +219,7 @@ impl App {
             radio_mode: false,
             radio_query: radio::Query::Country(country.to_string()),
             browse_asked: false,
-            samples: sample_channels(),
+            favs,
             loading: false,
             notice: None,
             pick: None,
@@ -270,7 +254,13 @@ impl App {
             selected,
             list: self.current_list(),
             loading: browse && self.loading,
-            empty: if retro { Str::NoRetro } else { Str::NoChannels },
+            empty: if retro {
+                Str::NoRetro
+            } else if self.tab == Tab::Favs {
+                Str::NoFavs
+            } else {
+                Str::NoChannels
+            },
             notice: if browse { self.notice } else { None },
             pick: self.pick.as_deref(),
             picker: match (&self.picker, &self.retro_list) {
@@ -403,7 +393,7 @@ impl App {
             Tab::Retro => &self.content.retro,
             Tab::Radio => &self.content.radio,
             Tab::Browse => &self.browse,
-            Tab::Favs => &self.samples,
+            Tab::Favs => &self.favs,
         }
     }
 
@@ -479,6 +469,37 @@ impl App {
         } else {
             Intent::Load(self.source.clone())
         }
+    }
+
+    /// True when this entry of the current tab is played without video.
+    fn is_audio(&self, e: &Entry) -> bool {
+        self.tab == Tab::Radio || (self.tab == Tab::Browse && self.radio_mode) || e.tvg_id.as_deref() == Some(AUDIO_MARK)
+    }
+
+    /// `B`: the selected entry joins the favourites, or leaves them when it is one already. The answer goes to the
+    /// message bar and the main loop is asked to write the file.
+    fn toggle_favourite(&mut self) {
+        let Some(mut e) = self.current_list().get(self.selected()).cloned() else { return };
+        if e.url.trim().is_empty() {
+            return;
+        }
+        let label = iptv::clean_name(&e.name);
+        let removed = zerotivi_core::m3u::remove(&mut self.favs, &e.url);
+        if removed {
+            self.pick = Some(format!("{}: {label}", tr(self.lang, Str::FavRemoved)));
+            let i = Tab::Favs.index();
+            let len = self.favs.len();
+            self.selected[i] = if len == 0 { 0 } else { self.selected[i].min(len - 1) };
+        } else {
+            if self.is_audio(&e) {
+                e.tvg_id = Some(AUDIO_MARK.to_string());
+            }
+            e.name = label.clone();
+            zerotivi_core::m3u::add(&mut self.favs, e);
+            self.pick = Some(format!("{}: {label}", tr(self.lang, Str::FavAdded)));
+        }
+        self.intent = Some(Intent::SaveFavourites(self.favs.clone()));
+        self.dirty = true;
     }
 
     /// `R`: the Browse tab shows radio stations, or TV channels again. The other list is asked for again (the disk
@@ -678,6 +699,7 @@ impl App {
                 }
             }
             Key::Char('r' | 'R') if browse => self.toggle_radio(),
+            Key::Char('b' | 'B') if self.tab != Tab::Retro => self.toggle_favourite(),
             Key::Char('p' | 'P') if browse => self.open_picker(PickKind::Country),
             Key::Char('g' | 'G') if browse => self.open_picker(PickKind::Category),
             Key::Esc => {
@@ -694,12 +716,11 @@ impl App {
             Key::Up => self.move_selection(false),
             Key::Down => self.move_selection(true),
             Key::Enter => match self.tab {
-                Tab::Tv | Tab::Radio | Tab::Browse => {
+                Tab::Tv | Tab::Radio | Tab::Browse | Tab::Favs => {
                     if let Some(e) = self.current_list().get(self.selected()).cloned() {
                         if !e.url.trim().is_empty() {
                             let name = pick_label(&e);
-                            let audio_only =
-                                self.tab == Tab::Radio || (self.tab == Tab::Browse && self.radio_mode) || player::looks_audio_only(&e.url);
+                            let audio_only = self.is_audio(&e) || player::looks_audio_only(&e.url);
                             self.playback = Some(Playback { name: name.clone(), state: PlayerState::Starting, frame: None });
                             self.intent = Some(Intent::Play { name, url: e.url, audio_only });
                             self.dirty = true;
@@ -708,13 +729,6 @@ impl App {
                 }
                 // Retro: Enter opens the channel's programme list (`I` opens the now/next panel).
                 Tab::Retro => self.open_retro_list(),
-                // Favs keeps the invented samples: Enter only shows the picked name and quality.
-                Tab::Favs => {
-                    if let Some(label) = self.current_list().get(self.selected()).map(pick_label) {
-                        self.pick = Some(label);
-                        self.dirty = true;
-                    }
-                }
             },
             _ => {}
         }
@@ -733,7 +747,6 @@ fn pick_label(e: &Entry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::Arc;
     use zerotivi_core::settings::Settings;
@@ -757,15 +770,76 @@ mod tests {
         assert_eq!(a.tab, Tab::Browse);
     }
 
-    #[test]
-    fn the_sample_has_six_entries_with_invented_addresses() {
-        let channels = sample_channels();
-        assert_eq!(channels.len(), 6);
-        let mut names = BTreeSet::new();
-        for e in &channels {
-            assert!(names.insert(e.name.clone()), "duplicate name {}", e.name);
-            assert!(e.url.contains(".example/"), "not an example address: {}", e.url);
+    fn go_to_favs(a: &mut App) {
+        for _ in 0..4 {
+            a.on_key(Key::Tab);
         }
+        assert_eq!(a.tab, Tab::Favs);
+    }
+
+    fn saved(a: &mut App) -> Vec<Entry> {
+        match a.take_intent() {
+            Some(Intent::SaveFavourites(v)) => v,
+            other => panic!("expected SaveFavourites, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn b_adds_and_removes_a_favourite_and_asks_for_the_file_to_be_written() {
+        let mut a = app_with_tv(vec![entry("One (720p) [Not 24/7]"), entry("Two")]);
+        a.on_key(Key::Char('b'));
+        let favs = saved(&mut a);
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0].name, "One", "the tags are dropped from the saved name");
+        assert_eq!(favs[0].tvg_id, None, "a TV channel is not marked audio");
+        assert_eq!(a.view().pick, Some("Added: One"));
+        a.on_key(Key::Down);
+        a.on_key(Key::Char('B'));
+        assert_eq!(saved(&mut a).len(), 2);
+        // Same key on the same row removes it again.
+        a.on_key(Key::Char('b'));
+        let favs = saved(&mut a);
+        assert_eq!(favs.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["One"]);
+        assert_eq!(a.view().pick, Some("Removed: Two"));
+        go_to_favs(&mut a);
+        assert_eq!(a.view().list.len(), 1);
+    }
+
+    #[test]
+    fn favourites_play_and_leave_with_b_and_radio_ones_stay_audio_only() {
+        let radio = Entry { name: "Radio One".into(), url: "https://radio.example/live".into(), ..Default::default() };
+        let content = Content { radio: vec![radio], ..Default::default() };
+        let mut a = App::new(Lang::En, Settings::default().arrows, content, "fr");
+        a.on_key(Key::Tab);
+        a.on_key(Key::Tab);
+        a.on_key(Key::Char('b'));
+        let favs = saved(&mut a);
+        assert_eq!(favs[0].tvg_id.as_deref(), Some("audio"));
+        // What the file holds comes back at the next start: Enter on Favs plays without video.
+        let content = Content { favs, ..Default::default() };
+        let mut b = App::new(Lang::En, Settings::default().arrows, content, "fr");
+        go_to_favs(&mut b);
+        b.on_key(Key::Enter);
+        assert!(matches!(b.take_intent(), Some(Intent::Play { audio_only: true, .. })));
+        b.on_key(Key::Esc);
+        b.take_intent();
+        b.on_key(Key::Char('b'));
+        assert!(saved(&mut b).is_empty());
+        assert!(b.view().list.is_empty());
+        assert_eq!(b.view().empty, Str::NoFavs);
+    }
+
+    #[test]
+    fn b_does_nothing_on_retro_or_an_empty_list() {
+        let mut a = app();
+        a.on_key(Key::Tab);
+        assert_eq!(a.tab, Tab::Retro);
+        a.take_intent(); // the schedule request of the tab
+        a.on_key(Key::Char('b'));
+        assert_eq!(a.take_intent(), None);
+        let mut b = App::new(Lang::En, Settings::default().arrows, Content::default(), "fr");
+        b.on_key(Key::Char('b'));
+        assert_eq!(b.take_intent(), None);
     }
 
     #[test]
@@ -781,7 +855,7 @@ mod tests {
         a.on_key(Key::Tab);
         assert!(a.view().list.is_empty(), "Browse waits for iptv-org");
         a.on_key(Key::Tab);
-        assert_eq!(a.view().list.len(), 6, "Favs keeps the samples");
+        assert!(a.view().list.is_empty(), "no favourite yet");
         a.on_key(Key::Tab);
         assert_eq!(a.view().list.len(), tv_len);
     }
@@ -957,7 +1031,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_retro_never_plays_and_favs_keeps_the_picked_name() {
+    fn enter_on_retro_never_plays_and_empty_favs_does_nothing() {
         let mut a = app();
         a.on_key(Key::Tab);
         assert_eq!(a.tab, Tab::Retro);
@@ -965,14 +1039,11 @@ mod tests {
         a.on_key(Key::Enter);
         assert_eq!(a.take_intent(), None, "no schedule yet: nothing to play");
         assert!(a.view().play.is_none());
-        // Favs still shows the picked sample name (Left avoids the Browse tab and its fetch).
+        // Favs is empty at first and Enter on it does nothing (Left avoids the Browse tab and its fetch).
         a.on_key(Key::Left);
         a.on_key(Key::Left);
         assert_eq!(a.tab, Tab::Favs);
-        a.take_dirty();
         a.on_key(Key::Enter);
-        assert!(a.take_dirty());
-        assert_eq!(a.view().pick, Some("Atelier Cinéma"));
         assert_eq!(a.take_intent(), None);
         assert!(a.view().play.is_none());
     }

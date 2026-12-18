@@ -75,6 +75,10 @@ strings! {
     NoticeNoChannels: "Aucune chaîne iptv-org", "No iptv-org channels", "iptv-org のチャンネルなし", "没有 iptv-org 频道";
     NoticeNoStations: "Aucune station", "No stations", "局なし", "没有电台";
     HintRadio: "radio", "radio", "ラジオ", "电台";
+    NoFavs: "Aucun favori (B pour ajouter)", "No favourites (B to add)", "お気に入りなし（Bで追加）", "没有收藏（按B添加）";
+    FavAdded: "Ajouté", "Added", "追加", "已添加";
+    FavRemoved: "Retiré", "Removed", "削除", "已移除";
+    HintFav: "favori", "fav", "お気に入り", "收藏";
     NoticeStale: "Liste en cache (hors ligne)", "Cached list (offline)", "キャッシュのリスト（オフライン）", "缓存列表（离线）";
     HintCountry: "pays", "country", "国", "国家";
     HintGenre: "genre", "genre", "ジャンル", "类别";

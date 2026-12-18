@@ -31,7 +31,8 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
   `curl` and the servers are **not tried**). `load_iptv_cached` (used by the TV tab) also reports a stale cached copy
   and works without a cache.
 - Browse tab, `R`: Radio Browser stations (`zerotivi_core::radio`, `net::load_radio_cached` with host failover, same worker as iptv-org in `tv.rs`; `P` country, `G` genre from `catalog::RADIO_TAGS`). Written 2026-12-18, rev11 checked by the owner on the device ("tout se passe bien"; which stations and genres were tried was not said).
-- Not written yet: a language picker, favourites, a demoscene view during radio, a cleaned channel list (about half of `data/channels.m3u` is dead or geo-blocked). Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
+- Favourites, `B` (not `F`: it is the default Up arrow): `favourites.m3u` in the config folder, `Intent::SaveFavourites`. Written 2026-12-18, **not tried on the device**.
+- Not written yet: a language picker, a demoscene view during radio, a cleaned channel list (about half of `data/channels.m3u` is dead or geo-blocked). Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
 - `docs/SPEC.md` is in French; it is the reverse-engineering notes and the design, not a promise.
 
 ## Commands

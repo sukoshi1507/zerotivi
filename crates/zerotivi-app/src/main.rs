@@ -151,6 +151,14 @@ fn log_to_file() {
     }
 }
 
+fn save_favourites(favs: &[zerotivi_core::m3u::Entry]) {
+    let Some(dir) = config_dir() else { return };
+    let text = zerotivi_core::m3u::to_string(favs);
+    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("favourites.m3u"), text)) {
+        eprintln!("zerotivi: cannot save the favourites: {e}");
+    }
+}
+
 fn save_settings(s: &Settings) {
     let Some(dir) = config_dir() else { return };
     if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("settings.ini"), s.to_text())) {
@@ -274,6 +282,10 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                         }
                     }
                     tv.load(&list);
+                }
+                Intent::SaveFavourites(favs) => {
+                    eprintln!("zerotivi {}: favourites: {}", t(), favs.len());
+                    save_favourites(&favs);
                 }
                 Intent::LoadRadio(query) => {
                     eprintln!("zerotivi {}: Browse radio stations: {query:?}", t());
