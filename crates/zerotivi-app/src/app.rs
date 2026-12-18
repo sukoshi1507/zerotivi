@@ -2,14 +2,19 @@
 //! Application state and keys of the first ZeroTivi screen: tabs, channel selection and quitting.
 //! It does no I/O and starts nothing; the main loop owns the screen and the keyboard.
 
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use zerotivi_core::catalog;
 use zerotivi_core::iptv;
 use zerotivi_core::m3u::Entry;
+use zerotivi_core::retro::{self as retro_core, Schedule};
 use zerotivi_ui::i18n::{Lang, Str};
-use zerotivi_ui::screens::{Picker, Status, View, BROWSE_TAB};
+use zerotivi_ui::screens::{Picker, RetroGuide, RetroNext, Status, View, BROWSE_TAB};
 
 use crate::content::Content;
 use crate::input::Key;
+use crate::retro::RetroAnswer;
 use crate::tv::{Loaded, Reason};
 
 /// Six invented example channels: no real broadcaster, no real stream address.
@@ -73,7 +78,7 @@ impl Tab {
     }
 }
 
-/// What the keys ask of the main loop, which owns the external screen and the network worker.
+/// What the keys ask of the main loop, which owns the external screen and the network workers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     /// `E`: switch to or from the external screen.
@@ -82,6 +87,8 @@ pub enum Intent {
     Answer(bool),
     /// Fetch this iptv-org list for the Browse tab (the app is already marked as loading).
     Load(iptv::List),
+    /// Fetch the Retro schedule of the channel at this index in `Content.retro` (the app is already marked as loading).
+    LoadRetro { index: usize, channel: retro_core::Channel },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,11 +132,50 @@ pub struct App {
     status: Status,
     intent: Option<Intent>,
     dirty: bool,
+    /// The deterministic Retro schedules already built, by channel index.
+    retro_schedules: HashMap<usize, Schedule>,
+    /// The Retro channel index the worker is building a schedule for, if any.
+    retro_pending: Option<usize>,
+    /// The last Retro failure and the channel it belongs to, kept until that channel is asked again.
+    retro_error: Option<(usize, Str)>,
+    /// The Retro detail panel (now, time left, next titles) is open.
+    retro_open: bool,
+    /// Unix seconds; injected so that tests do not depend on the real time.
+    clock: Box<dyn Fn() -> i64>,
+    last_clock: i64,
+}
+
+fn system_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+const RETRO_NEXT: usize = 3;
+const RETRO_HORIZON_S: i64 = 24 * 3600;
+
+/// What is on `schedule` at `now` and the next titles (at most `RETRO_NEXT`), from the core clock functions.
+fn guide_at(schedule: &Schedule, now: i64) -> RetroGuide {
+    let slots = schedule.upcoming(now, RETRO_HORIZON_S, RETRO_NEXT + 1);
+    let first = slots.first().copied().unwrap_or_else(|| schedule.at(now));
+    RetroGuide {
+        now: schedule.programme(first.index).title.clone(),
+        remaining: first.remaining(),
+        next: slots
+            .iter()
+            .skip(1)
+            .map(|s| RetroNext { title: schedule.programme(s.index).title.clone(), secs: u32::try_from(s.end - s.start).unwrap_or(0) })
+            .collect(),
+    }
 }
 
 impl App {
-    /// `country` is the iptv-org code the Browse tab starts with.
+    /// `country` is the iptv-org code the Browse tab starts with. Uses the system clock for the Retro tab.
     pub fn new(lang: Lang, arrows: [char; 4], content: Content, country: &str) -> Self {
+        Self::with_clock(lang, arrows, content, country, system_now)
+    }
+
+    /// Like [`App::new`], with an injected clock returning Unix seconds (tests use a fixed time).
+    pub fn with_clock(lang: Lang, arrows: [char; 4], content: Content, country: &str, clock: impl Fn() -> i64 + 'static) -> Self {
+        let last_clock = clock();
         Self {
             lang,
             want_quit: false,
@@ -148,6 +194,12 @@ impl App {
             status: Status::None,
             intent: None,
             dirty: true,
+            retro_schedules: HashMap::new(),
+            retro_pending: None,
+            retro_error: None,
+            retro_open: false,
+            clock: Box::new(clock),
+            last_clock,
         }
     }
 
@@ -157,14 +209,16 @@ impl App {
 
     pub fn view(&self) -> View<'_> {
         let browse = self.tab == Tab::Browse;
+        let retro = self.tab == Tab::Retro;
+        let selected = self.selected();
         View {
             status: self.status,
             lang: self.lang,
             tab: self.tab.index(),
-            selected: self.selected(),
+            selected,
             list: self.current_list(),
             loading: browse && self.loading,
-            empty: if self.tab == Tab::Retro { Str::NoRetro } else { Str::NoChannels },
+            empty: if retro { Str::NoRetro } else { Str::NoChannels },
             notice: if browse { self.notice } else { None },
             pick: self.pick.as_deref(),
             picker: self.picker.as_ref().map(|p| Picker {
@@ -172,7 +226,38 @@ impl App {
                 items: &p.names,
                 selected: p.selected,
             }),
+            retro: if retro { self.retro_guide() } else { None },
+            retro_loading: retro && self.retro_pending == Some(selected),
+            retro_notice: if retro { self.retro_notice() } else { None },
+            retro_open: retro && self.retro_open,
         }
+    }
+
+    /// What is on the selected Retro channel at the injected clock's time, once its schedule is known.
+    fn retro_guide(&self) -> Option<RetroGuide> {
+        let schedule = self.retro_schedules.get(&self.selected())?;
+        Some(guide_at(schedule, (self.clock)()))
+    }
+
+    /// The last Retro failure when it belongs to the selected channel.
+    fn retro_notice(&self) -> Option<Str> {
+        self.retro_error.as_ref().filter(|(i, _)| *i == self.selected()).map(|(_, s)| *s)
+    }
+
+    /// Updates the clock-driven screen: the Retro tab is redrawn when the second changed and its guide is known.
+    pub fn tick(&mut self) {
+        let now = (self.clock)();
+        if now != self.last_clock {
+            self.last_clock = now;
+            if self.clock_ticking() {
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// True when the visible screen depends on the clock (the Retro tab with a schedule already built).
+    pub fn clock_ticking(&self) -> bool {
+        self.tab == Tab::Retro && self.retro_schedules.contains_key(&self.selected())
     }
 
     /// The Browse list is being fetched; an existing list stays on screen.
@@ -189,6 +274,25 @@ impl App {
             self.notice = notice;
             self.dirty = true;
         }
+    }
+
+    /// The Retro worker answered for a channel: its schedule is kept by index, or the short reason is kept for that
+    /// channel until it is asked again.
+    pub fn apply_retro(&mut self, answer: RetroAnswer) {
+        let RetroAnswer { index, result } = answer;
+        if self.retro_pending == Some(index) {
+            self.retro_pending = None;
+        }
+        match result {
+            Ok(schedule) => {
+                self.retro_schedules.insert(index, schedule);
+                if self.retro_error.as_ref().is_some_and(|(i, _)| *i == index) {
+                    self.retro_error = None;
+                }
+            }
+            Err(reason) => self.retro_error = Some((index, reason.notice())),
+        }
+        self.dirty = true;
     }
 
     /// The worker answered: on success the list is replaced (a stale cached copy says so in the notice);
@@ -265,6 +369,10 @@ impl App {
         let next = if down { (cur + 1) % len } else { (cur + len - 1) % len };
         if next != cur {
             self.selected[self.tab.index()] = next;
+            if self.tab == Tab::Retro {
+                self.retro_open = false;
+                self.ask_retro();
+            }
             self.dirty = true;
         }
     }
@@ -278,13 +386,37 @@ impl App {
         }
     }
 
+    /// Asks for the selected Retro channel's schedule when it is not known yet. Only one channel is ever asked.
+    fn ask_retro(&mut self) {
+        if self.tab != Tab::Retro {
+            return;
+        }
+        let index = self.selected();
+        if self.retro_schedules.contains_key(&index) {
+            return;
+        }
+        if self.retro_pending == Some(index) {
+            return;
+        }
+        let Some(channel) = self.content.retro_channel(index).cloned() else { return };
+        self.retro_pending = Some(index);
+        if self.retro_error.as_ref().is_some_and(|(i, _)| *i == index) {
+            self.retro_error = None;
+        }
+        self.intent = Some(Intent::LoadRetro { index, channel });
+    }
+
     fn switch_tab(&mut self, forward: bool) {
         let next = if forward { self.tab.next() } else { self.tab.prev() };
         if next != self.tab {
             self.tab = next;
             self.clamp_selection();
+            self.retro_open = false;
             if next == Tab::Browse {
                 self.ask_browse_once();
+            }
+            if next == Tab::Retro {
+                self.ask_retro();
             }
             self.dirty = true;
         }
@@ -357,7 +489,11 @@ impl App {
             Key::Char('p' | 'P') if browse => self.open_picker(PickKind::Country),
             Key::Char('g' | 'G') if browse => self.open_picker(PickKind::Category),
             Key::Esc => {
-                self.want_quit = true;
+                if self.retro_open {
+                    self.retro_open = false;
+                } else {
+                    self.want_quit = true;
+                }
                 self.dirty = true;
             }
             Key::Tab => self.switch_tab(true),
@@ -366,10 +502,17 @@ impl App {
             Key::Up => self.move_selection(false),
             Key::Down => self.move_selection(true),
             Key::Enter => {
-                let label = self.current_list().get(self.selected()).map(pick_label);
-                if let Some(label) = label {
-                    self.pick = Some(label);
-                    self.dirty = true;
+                if self.tab == Tab::Retro {
+                    if !self.current_list().is_empty() {
+                        self.retro_open = !self.retro_open;
+                        self.dirty = true;
+                    }
+                } else {
+                    let label = self.current_list().get(self.selected()).map(pick_label);
+                    if let Some(label) = label {
+                        self.pick = Some(label);
+                        self.dirty = true;
+                    }
                 }
             }
             _ => {}
@@ -390,6 +533,8 @@ fn pick_label(e: &Entry) -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::Arc;
     use zerotivi_core::settings::Settings;
 
     fn app() -> App {
@@ -663,6 +808,167 @@ mod tests {
         a.on_key(Key::Esc);
         a.on_key(Key::Char('p'));
         assert_eq!(a.view().picker.unwrap().selected, 0, "the country picker does not mark a category");
+    }
+
+    fn retro_content() -> Content {
+        let channels = vec![
+            retro_core::Channel { name: "Alpha".into(), group: "G".into(), query: "q-alpha".into() },
+            retro_core::Channel { name: "Beta".into(), group: "G".into(), query: "q-beta".into() },
+            retro_core::Channel { name: "Gamma".into(), group: "G".into(), query: "q-gamma".into() },
+        ];
+        let retro = channels.iter().map(|c| Entry { name: c.name.clone(), group: Some(c.group.clone()), ..Default::default() }).collect();
+        Content { retro, retro_channels: channels, ..Default::default() }
+    }
+
+    fn fake_clock(start: i64) -> (Arc<AtomicI64>, impl Fn() -> i64 + 'static) {
+        let now = Arc::new(AtomicI64::new(start));
+        let reader = Arc::clone(&now);
+        (now, move || reader.load(Ordering::SeqCst))
+    }
+
+    fn schedule(items: &[(&str, u32)]) -> Schedule {
+        Schedule::new(
+            items.iter().map(|&(title, secs)| retro_core::Programme { id: title.to_lowercase(), title: title.into(), secs }).collect(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_retro_tab_asks_one_channel_at_a_time_and_never_at_start() {
+        let (_, clock) = fake_clock(retro_core::EPOCH);
+        let mut a = App::with_clock(Lang::En, Settings::default().arrows, retro_content(), "fr", clock);
+        assert_eq!(a.take_intent(), None, "nothing is fetched at start");
+        a.on_key(Key::Tab);
+        assert_eq!(a.tab, Tab::Retro);
+        let first = retro_core::Channel { name: "Alpha".into(), group: "G".into(), query: "q-alpha".into() };
+        assert_eq!(a.take_intent(), Some(Intent::LoadRetro { index: 0, channel: first }));
+        assert!(a.view().retro_loading);
+        assert!(a.view().retro.is_none());
+        assert!(!a.clock_ticking());
+
+        a.apply_retro(RetroAnswer { index: 0, result: Ok(schedule(&[("One", 60)])) });
+        assert!(!a.view().retro_loading);
+        assert_eq!(a.view().retro.as_ref().unwrap().now, "One");
+        assert!(a.clock_ticking());
+
+        a.on_key(Key::Down);
+        let second = retro_core::Channel { name: "Beta".into(), group: "G".into(), query: "q-beta".into() };
+        assert_eq!(a.take_intent(), Some(Intent::LoadRetro { index: 1, channel: second }));
+        assert!(a.view().retro.is_none(), "another channel has no guide yet");
+        assert!(a.view().retro_loading);
+        a.apply_retro(RetroAnswer { index: 1, result: Ok(schedule(&[("Two", 120)])) });
+        assert_eq!(a.view().retro.as_ref().unwrap().now, "Two");
+
+        a.on_key(Key::Down);
+        let third = retro_core::Channel { name: "Gamma".into(), group: "G".into(), query: "q-gamma".into() };
+        assert_eq!(a.take_intent(), Some(Intent::LoadRetro { index: 2, channel: third }));
+        a.apply_retro(RetroAnswer { index: 2, result: Err(crate::retro::Reason::NoProgrammes) });
+        assert_eq!(a.view().retro_notice, Some(Str::NoticeNoProgrammes));
+        assert!(!a.view().retro_loading);
+
+        a.on_key(Key::Up);
+        assert_eq!(a.take_intent(), None, "Beta's schedule is already known");
+        assert_eq!(a.view().retro.as_ref().unwrap().now, "Two");
+        assert_eq!(a.view().retro_notice, None, "Gamma's notice is not Beta's");
+        assert!(a.take_dirty());
+        assert_eq!(a.view().list.len(), 3);
+    }
+
+    #[test]
+    fn the_retro_guide_follows_the_injected_clock_and_redraws_each_second() {
+        let (now, clock) = fake_clock(retro_core::EPOCH + 130);
+        let mut a = App::with_clock(Lang::En, Settings::default().arrows, retro_content(), "fr", clock);
+        a.on_key(Key::Tab);
+        a.take_intent();
+        a.apply_retro(RetroAnswer { index: 0, result: Ok(schedule(&[("First", 100), ("Second", 200), ("Third", 300)])) });
+        let guide = a.view().retro.clone().expect("a guide");
+        assert_eq!((guide.now.as_str(), guide.remaining), ("Second", 170));
+        let next: Vec<_> = guide.next.iter().map(|n| (n.title.as_str(), n.secs)).collect();
+        assert_eq!(next, [("Third", 300), ("First", 100), ("Second", 200)]);
+        assert!(a.clock_ticking());
+
+        a.take_dirty();
+        a.tick();
+        assert!(!a.take_dirty(), "same second, no redraw");
+        now.store(retro_core::EPOCH + 299, Ordering::SeqCst);
+        assert_eq!(a.view().retro.as_ref().unwrap().remaining, 1, "the view reads the injected clock");
+        a.tick();
+        assert!(a.take_dirty(), "a new second redraws the countdown");
+        now.store(retro_core::EPOCH + 300, Ordering::SeqCst);
+        let guide = a.view().retro.clone().unwrap();
+        assert_eq!((guide.now.as_str(), guide.remaining), ("Third", 300));
+        assert_eq!(guide.next[0].title, "First");
+        a.tick();
+        assert!(a.take_dirty());
+
+        // Away from Retro the clock does not force redraws.
+        a.on_key(Key::Left);
+        assert_eq!(a.tab, Tab::Tv);
+        a.take_dirty();
+        now.store(retro_core::EPOCH + 400, Ordering::SeqCst);
+        a.tick();
+        assert!(!a.take_dirty());
+        assert!(!a.clock_ticking());
+    }
+
+    #[test]
+    fn enter_opens_the_retro_guide_and_escape_closes_it_before_quitting() {
+        let (_, clock) = fake_clock(retro_core::EPOCH);
+        let mut a = App::with_clock(Lang::En, Settings::default().arrows, retro_content(), "fr", clock);
+        a.on_key(Key::Tab);
+        a.take_intent();
+        a.apply_retro(RetroAnswer { index: 0, result: Ok(schedule(&[("One", 60)])) });
+        a.take_dirty();
+        a.on_key(Key::Enter);
+        assert!(a.take_dirty());
+        assert!(a.view().retro_open);
+        assert_eq!(a.view().pick, None, "Retro has no playback yet");
+        a.on_key(Key::Esc);
+        assert!(!a.view().retro_open);
+        assert!(!a.want_quit, "Esc closes the guide first");
+        a.on_key(Key::Esc);
+        assert!(a.want_quit);
+
+        let mut a = App::with_clock(Lang::En, Settings::default().arrows, retro_content(), "fr", fake_clock(retro_core::EPOCH).1);
+        a.on_key(Key::Tab);
+        a.take_intent();
+        a.apply_retro(RetroAnswer { index: 0, result: Ok(schedule(&[("One", 60)])) });
+        a.on_key(Key::Enter);
+        assert!(a.view().retro_open);
+        a.on_key(Key::Down);
+        assert!(!a.view().retro_open, "moving to another channel closes the guide");
+        assert!(a.view().retro.is_none());
+    }
+
+    #[test]
+    fn a_retro_failure_is_shown_for_its_channel_and_asking_again_clears_it() {
+        let (_, clock) = fake_clock(retro_core::EPOCH);
+        let mut a = App::with_clock(Lang::En, Settings::default().arrows, retro_content(), "fr", clock);
+        a.on_key(Key::Tab);
+        a.take_intent();
+        a.apply_retro(RetroAnswer { index: 0, result: Err(crate::retro::Reason::NoNetwork) });
+        assert_eq!(a.view().retro_notice, Some(Str::NoticeNoNetwork));
+        assert!(a.view().retro.is_none());
+        assert!(a.view().list.len() == 3, "the channel list stays on screen");
+        a.on_key(Key::Left);
+        assert_eq!(a.tab, Tab::Tv);
+        assert_eq!(a.view().retro_notice, None);
+        assert_eq!(a.view().notice, None);
+        a.on_key(Key::Right);
+        assert_eq!(a.tab, Tab::Retro);
+        let first = retro_core::Channel { name: "Alpha".into(), group: "G".into(), query: "q-alpha".into() };
+        assert_eq!(a.take_intent(), Some(Intent::LoadRetro { index: 0, channel: first }));
+        assert_eq!(a.view().retro_notice, None);
+        assert!(a.view().retro_loading);
+        // Pressing a move away then back retries the failed channel too.
+        a.apply_retro(RetroAnswer { index: 0, result: Err(crate::retro::Reason::NoNetwork) });
+        a.on_key(Key::Down);
+        a.take_intent();
+        a.on_key(Key::Up);
+        let first = retro_core::Channel { name: "Alpha".into(), group: "G".into(), query: "q-alpha".into() };
+        assert_eq!(a.take_intent(), Some(Intent::LoadRetro { index: 0, channel: first }));
+        assert_eq!(a.view().retro_notice, None);
+        assert!(a.view().retro_loading);
     }
 
     #[test]

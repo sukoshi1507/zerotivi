@@ -18,6 +18,8 @@ pub struct Content {
     pub radio: Vec<Entry>,
     /// The Retro channels as list rows: name and group; the address stays empty (the Archive query is not an address).
     pub retro: Vec<Entry>,
+    /// The Retro channels with their Internet Archive query, in the same order as `retro`.
+    pub retro_channels: Vec<retro::Channel>,
 }
 
 /// The user's text when it holds a channel, else the built-in one.
@@ -27,26 +29,32 @@ fn playlist(user: Option<String>, built_in: &str) -> Vec<Entry> {
 }
 
 /// The user's text when it holds a channel, else the built-in one.
-fn retro_list(user: Option<String>, built_in: &str) -> Vec<Entry> {
-    user.map(|t| retro_rows(&t)).filter(|l| !l.is_empty()).unwrap_or_else(|| retro_rows(built_in))
+fn retro_list(user: Option<String>, built_in: &str) -> Vec<retro::Channel> {
+    let channels = |t: &str| retro::parse_channels(t);
+    user.map(|t| channels(&t)).filter(|l| !l.is_empty()).unwrap_or_else(|| channels(built_in))
 }
 
+fn retro_channel_row(c: &retro::Channel) -> Entry {
+    Entry { name: c.name.clone(), group: (!c.group.is_empty()).then(|| c.group.clone()), ..Default::default() }
+}
+
+#[cfg(test)]
 fn retro_rows(text: &str) -> Vec<Entry> {
-    retro::parse_channels(text)
-        .into_iter()
-        .map(|c| Entry { name: c.name, group: (!c.group.is_empty()).then_some(c.group), ..Default::default() })
-        .collect()
+    retro::parse_channels(text).iter().map(retro_channel_row).collect()
 }
 
 impl Content {
     /// `dir` is the config folder (`None`: only the built-in lists).
     pub fn load(dir: Option<&Path>) -> Self {
         let read = |name: &str| dir.and_then(|d| std::fs::read_to_string(d.join(name)).ok());
-        Self {
-            tv: playlist(read("channels.m3u"), TV_M3U),
-            radio: playlist(read("radio.m3u"), RADIO_M3U),
-            retro: retro_list(read("retro.txt"), RETRO_TXT),
-        }
+        let retro_channels = retro_list(read("retro.txt"), RETRO_TXT);
+        let retro = retro_channels.iter().map(retro_channel_row).collect();
+        Self { tv: playlist(read("channels.m3u"), TV_M3U), radio: playlist(read("radio.m3u"), RADIO_M3U), retro, retro_channels }
+    }
+
+    /// The Retro channel at `index` (with its Archive query), aligned with `retro`.
+    pub fn retro_channel(&self, index: usize) -> Option<&retro::Channel> {
+        self.retro_channels.get(index).filter(|_| index < self.retro.len())
     }
 }
 
@@ -82,6 +90,22 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!((r[0].name.as_str(), r[0].group.as_deref()), ("Cinéma muet", Some("Cinéma")));
         assert_eq!(r[1].group, None);
+    }
+
+    #[test]
+    fn the_retro_queries_are_kept_in_order_alongside_the_rows() {
+        let c = Content::load(None);
+        assert_eq!(c.retro.len(), c.retro_channels.len());
+        assert_eq!(c.retro_channel(0).map(|ch| ch.name.as_str()), Some(c.retro[0].name.as_str()));
+        assert!(c.retro_channel(0).is_some_and(|ch| ch.query.contains("collection:classic_cartoons")));
+        assert!(c.retro_channels.iter().all(|ch| !ch.query.is_empty()));
+        assert!(c.retro_channel(c.retro.len()).is_none());
+        let garbage = Content { retro: vec![entry_row("A")], ..Default::default() };
+        assert!(garbage.retro_channel(0).is_none(), "no query, no channel");
+    }
+
+    fn entry_row(name: &str) -> Entry {
+        Entry { name: name.into(), ..Default::default() }
     }
 
     #[test]

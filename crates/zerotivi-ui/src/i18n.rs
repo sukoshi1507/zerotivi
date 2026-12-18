@@ -81,6 +81,11 @@ strings! {
     PickCountry: "Pays", "Country", "国を選ぶ", "选择国家";
     PickCategory: "Genre", "Category", "ジャンルを選ぶ", "选择类别";
     NoRetro: "Pas de retro.txt", "No retro.txt", "retro.txt なし", "没有 retro.txt";
+    NoticeNoProgrammes: "Aucun programme", "No programmes", "番組なし", "没有节目";
+    RetroNow: "Maintenant", "Now", "現在", "正在播放";
+    RetroLeft: "restant", "left", "残り", "剩余";
+    RetroNext: "Ensuite", "Next", "次", "接下来";
+    HintGuide: "fiche", "guide", "詳細", "详情";
     HintExt: "écran ext.", "ext. screen", "外部", "外屏";
     HintYes: "oui", "yes", "はい", "是";
     HintNo: "non", "no", "いいえ", "否";

@@ -5,7 +5,8 @@
 //!
 //! `--demo SCENE --png` renders a screen to a file and exits (no display, no keyboard, no settings read, no network,
 //! no disk cache). `E` switches to the external screen of the display kit (see `ext.rs`). The Browse tab asks iptv-org
-//! for a country's or a category's list on a worker thread (see `tv.rs`); `P` and `G` pick them.
+//! for a country's or a category's list on a worker thread (see `tv.rs`); `P` and `G` pick them. The Retro tab asks the
+//! Internet Archive for the selected channel's schedule on a worker thread (see `retro.rs`) and shows what is on now.
 
 mod app;
 mod content;
@@ -14,6 +15,7 @@ mod fb;
 mod gh0st;
 mod input;
 mod net;
+mod retro;
 mod tv;
 
 use app::{App, Intent};
@@ -198,11 +200,16 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
         external.start(Instant::now());
         sync_settings(&mut settings, &external);
     }
-    // The TV list: one worker thread, cancelled on quit, woken through a pipe so the loop never waits on the network.
+    // The TV list and the Retro schedule: each on one worker thread, cancelled on quit, woken through a pipe so the
+    // loop never waits on the network.
     let cancel = Arc::new(AtomicBool::new(false));
-    let mut tv = tv::Tv::new(Box::new(net::Curl::new(Arc::clone(&cancel))), net::Cache::from_env(), cancel);
+    let cancel_retro = Arc::new(AtomicBool::new(false));
+    let cache = net::Cache::from_env();
+    let mut tv = tv::Tv::new(Box::new(net::Curl::new(Arc::clone(&cancel))), cache.clone(), cancel);
+    let mut retro = retro::Retro::new(Box::new(net::Curl::new(Arc::clone(&cancel_retro))), cache, cancel_retro);
     while !app.want_quit && !gh0st::quit_requested() {
         let now = Instant::now();
+        app.tick();
         match shell.follow(now, &mut keypads, &mut router, Keypad::discover) {
             Some(gh0st::Change::Pause) => {}
             Some(gh0st::Change::Resume) => {
@@ -246,6 +253,10 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                     }
                     tv.load(&list);
                 }
+                Intent::LoadRetro { index, channel } => {
+                    eprintln!("zerotivi {}: Retro channel #{index}: {}", t(), channel.name);
+                    retro.load(index, &channel);
+                }
             }
             sync_settings(&mut settings, &external);
         }
@@ -267,6 +278,15 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
             }
             app.apply_load(result);
         }
+        while let Some(answer) = retro.poll() {
+            match &answer.result {
+                Ok(schedule) => {
+                    eprintln!("zerotivi {}: Retro channel #{}: {} programmes", t(), answer.index, schedule.len());
+                }
+                Err(reason) => eprintln!("zerotivi {}: Retro channel #{} unavailable: {reason:?}", t(), answer.index),
+            }
+            app.apply_retro(answer);
+        }
         let status = external.status();
         if status == Status::Starting && !matches!(app.status(), Status::Starting) {
             eprintln!("zerotivi {}: showing the starting line", t());
@@ -282,16 +302,20 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
         }
         let ext_busy = external.busy();
         let tv_busy = tv.loading();
-        if ext_busy || tv_busy {
+        let retro_busy = retro.loading();
+        let ticking = app.clock_ticking();
+        if ext_busy || tv_busy || retro_busy || ticking {
             // A request is in a worker: include its wake pipe so the answer is handled at once.
-            // Without a pipe (creation failed) poll briefly; when idle the shell's pace still applies.
+            // Without a pipe (creation failed) poll briefly; while the Retro guide counts down, wake each 200 ms.
             let mut fds: Vec<RawFd> = keypads.iter().map(Keypad::fd).collect();
             fds.extend(shell.link.fd());
             let ext_wake = external.wake_fd();
             let tv_wake = tv.wake_fd();
+            let retro_wake = retro.wake_fd();
             fds.extend(ext_wake);
             fds.extend(tv_wake);
-            let missing_wake = (ext_busy && ext_wake.is_none()) || (tv_busy && tv_wake.is_none());
+            fds.extend(retro_wake);
+            let missing_wake = (ext_busy && ext_wake.is_none()) || (tv_busy && tv_wake.is_none()) || (retro_busy && retro_wake.is_none());
             let poll = if missing_wake { Duration::from_millis(20) } else { Duration::from_millis(200) };
             let poll = external.deadline(now).map_or(poll, |d| d.min(poll));
             gh0st::wait(&fds, poll);
@@ -304,6 +328,7 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
         }
     }
     tv.shutdown();
+    retro.shutdown();
     external.shutdown();
     // leave a black screen rather than the last picture
     canvas.fill_rect(0, 0, SCREEN_W, SCREEN_H, 0);

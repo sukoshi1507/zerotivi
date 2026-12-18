@@ -259,9 +259,10 @@ pub struct Fetched {
 const CACHE_HEADER: &[u8] = b"zerotivi-cache 1 ";
 static CACHE_TMP: AtomicU64 = AtomicU64::new(0);
 
-type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
+type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// Copies of fetched URLs on disk, under `dir` (normally `~/.cache/zerotivi`).
+#[derive(Clone)]
 pub struct Cache {
     dir: PathBuf,
     clock: Clock,
@@ -280,7 +281,7 @@ impl Cache {
 
     /// A cache in `dir`, with a clock returning Unix seconds (injected for tests and age checks).
     pub fn with_clock(dir: PathBuf, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
-        Self { dir, clock: Box::new(clock) }
+        Self { dir, clock: Arc::new(clock) }
     }
 
     pub fn dir(&self) -> &Path {
@@ -471,15 +472,29 @@ pub fn load_iptv(fetch: &dyn Fetch, cache: &Cache, list: &iptv::List, opts: &ipt
     load_iptv_cached(fetch, Some(cache), list, opts).map(|(entries, _)| entries)
 }
 
-/// Searches the Internet Archive for films matching `query` (newest cache entry: one hour).
-pub fn search_archive(fetch: &dyn Fetch, cache: &Cache, query: &str, rows: usize) -> Result<Vec<Programme>, Error> {
+/// Searches the Internet Archive for films matching `query`, using `cache` when one is given (kept for one hour).
+pub fn search_archive_cached(fetch: &dyn Fetch, cache: Option<&Cache>, query: &str, rows: usize) -> Result<Vec<Programme>, Error> {
     if query.trim().is_empty() {
         return Err(Error::BadInput);
     }
     let url = archive::search_url(&archive_base(), query, rows);
-    let got = cache.get_or_fetch(fetch, &url, ARCHIVE_SEARCH_MAX_AGE_S, ARCHIVE_SEARCH_MAX_BYTES)?;
-    let text = std::str::from_utf8(&got.bytes).map_err(|e| Error::BadAnswer(format!("not UTF-8: {e}")))?;
+    let bytes = match cache {
+        Some(cache) => cache.get_or_fetch(fetch, &url, ARCHIVE_SEARCH_MAX_AGE_S, ARCHIVE_SEARCH_MAX_BYTES)?.bytes,
+        None => {
+            let bytes = fetch.get(&url, ARCHIVE_SEARCH_MAX_BYTES, TIMEOUT_S)?;
+            if bytes.len() as u64 > ARCHIVE_SEARCH_MAX_BYTES {
+                return Err(NetError::TooBig.into());
+            }
+            bytes
+        }
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|e| Error::BadAnswer(format!("not UTF-8: {e}")))?;
     archive::parse_search(text).map_err(Error::BadAnswer)
+}
+
+/// Searches the Internet Archive for films matching `query` (cached on disk: one hour).
+pub fn search_archive(fetch: &dyn Fetch, cache: &Cache, query: &str, rows: usize) -> Result<Vec<Programme>, Error> {
+    search_archive_cached(fetch, Some(cache), query, rows)
 }
 
 /// Reads the item's file list and returns the download address of the copy for `quality`.

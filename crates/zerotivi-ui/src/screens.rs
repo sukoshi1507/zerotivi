@@ -9,6 +9,10 @@ use zerotivi_core::m3u::Entry;
 
 pub const TAB_COUNT: usize = 5;
 pub const TABS: [Str; TAB_COUNT] = [Str::TabTv, Str::TabRetro, Str::TabRadio, Str::TabBrowse, Str::TabFavs];
+/// Index of the TV tab (the Retro tab is [`RETRO_TAB`], the Browse tab [`BROWSE_TAB`]).
+pub const TV_TAB: usize = 0;
+/// Index of the Retro tab.
+pub const RETRO_TAB: usize = 1;
 
 const TAB_TOP: i32 = CONTENT_TOP + 2;
 const TAB_H: i32 = 16;
@@ -36,6 +40,22 @@ pub struct Picker<'a> {
     pub selected: usize,
 }
 
+/// One programme of a Retro channel after the one on air.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetroNext {
+    pub title: String,
+    pub secs: u32,
+}
+
+/// What the selected Retro channel shows once its deterministic schedule is known: the programme on air, the time
+/// left and the next titles. Built by the app from `Schedule::at` / `upcoming` with its clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetroGuide {
+    pub now: String,
+    pub remaining: u32,
+    pub next: Vec<RetroNext>,
+}
+
 pub struct View<'a> {
     pub status: Status,
     pub lang: Lang,
@@ -52,6 +72,14 @@ pub struct View<'a> {
     /// A channel picked with Enter: its name and quality (no playback yet).
     pub pick: Option<&'a str>,
     pub picker: Option<Picker<'a>>,
+    /// What is on the selected Retro channel now and next, once its schedule is known.
+    pub retro: Option<RetroGuide>,
+    /// The selected Retro channel's schedule is being fetched.
+    pub retro_loading: bool,
+    /// A message about the Retro tab (no programmes, network failure), kept until the next answer.
+    pub retro_notice: Option<Str>,
+    /// The Retro detail panel is open (Enter on the Retro tab).
+    pub retro_open: bool,
 }
 
 fn tab_bar(p: &mut Painter, lang: Lang, active: usize) {
@@ -124,15 +152,79 @@ fn picker_list(p: &mut Painter, lang: Lang, picker: &Picker) {
     }
 }
 
+/// `h:mm:ss` (or `m:ss` under an hour): a time left or a programme length.
+pub fn fmt_duration(secs: u32) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// One line in the gap above the footer on the Retro tab: what is on now and the time left, while the schedule is
+/// loading, or the notice. The footer keeps its key hints.
+fn retro_line(p: &mut Painter, view: &View) {
+    let y = FOOT_TOP - 11;
+    if view.retro_loading {
+        p.text(tr(view.lang, Str::Loading), 9, false, DIM, INSET + 10, y, Some(INNER_W - 16));
+        return;
+    }
+    let Some(g) = &view.retro else { return };
+    let time = fmt_duration(g.remaining);
+    let tw = p.fonts.width(&time, 9, true);
+    p.text(&time, 9, true, GOLD, INSET + INNER_W - 6 - tw, y, None);
+    let line = format!("{}: {}", tr(view.lang, Str::RetroNow), g.now);
+    p.text(&line, 9, false, PRIMARY, INSET + 10, y, Some(INNER_W - 16 - tw - 8));
+}
+
+/// The Retro detail panel (Enter on the Retro tab): the channel, "now: title", the time left and the next titles.
+fn retro_detail(p: &mut Painter, view: &View) {
+    let (x, y, w, h) = (INSET, LIST_TOP, INNER_W, FOOT_TOP - LIST_TOP);
+    p.canvas.bordered(x, y, w, h, SURFACE, 1, BORDER);
+    let (ix, iw) = (x + 8, w - 16);
+    let channel = view.list.get(view.selected).map_or("", |e| e.name.as_str());
+    p.text(channel, 10, true, GOLD, ix, y + 4, Some(iw));
+    if let Some(g) = &view.retro {
+        let now = format!("{}: {}", tr(view.lang, Str::RetroNow), g.now);
+        p.text(&now, 10, true, TEXT, ix, y + 18, Some(iw));
+        let left = format!("{} {}", fmt_duration(g.remaining), tr(view.lang, Str::RetroLeft));
+        p.text(&left, 9, false, PRIMARY, ix, y + 32, Some(iw));
+        if !g.next.is_empty() {
+            let next = format!("{}:", tr(view.lang, Str::RetroNext));
+            p.text(&next, 9, true, GOLD, ix, y + 46, Some(iw));
+            let mut row_y = y + 59;
+            for n in &g.next {
+                let dur = fmt_duration(n.secs);
+                let dw = p.fonts.width(&dur, 9, false);
+                p.text(&n.title, 9, false, CREAM, ix, row_y, Some(iw - dw - 6));
+                p.text(&dur, 9, false, DIM, ix + iw - dw, row_y, None);
+                row_y += 13;
+            }
+        }
+    } else if view.retro_loading {
+        p.text_centered(tr(view.lang, Str::Loading), 10, false, DIM, INSET, y, w, h);
+    } else if let Some(s) = view.retro_notice {
+        p.text_centered(tr(view.lang, s), 9, true, GOLD, INSET, y, w, h);
+    }
+}
+
 pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
     let mut p = Painter { canvas, fonts };
     p.rect(0, 0, SCREEN_W, SCREEN_H, BACKGROUND);
     p.frame();
     p.bar("ZeroTivi", tr(view.lang, Str::Subtitle));
     tab_bar(&mut p, view.lang, view.tab);
+    let retro_detail_open = view.picker.is_none() && view.retro_open && view.tab == RETRO_TAB;
     match &view.picker {
         Some(picker) => picker_list(&mut p, view.lang, picker),
+        None if retro_detail_open => retro_detail(&mut p, view),
         None => channel_list(&mut p, view),
+    }
+    if !retro_detail_open && view.picker.is_none() && view.tab == RETRO_TAB {
+        retro_line(&mut p, view);
     }
     match view.status {
         Status::Confirm => {
@@ -148,6 +240,10 @@ pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
             } else if let Some(pick) = view.pick {
                 message_bar(&mut p, pick);
             } else if let Some(s) = view.notice {
+                notice_bar(&mut p, view.lang, s);
+            } else if retro_detail_open {
+                p.footer(&[("Esc", tr(view.lang, Str::HintBack))]);
+            } else if let Some(s) = view.retro_notice {
                 notice_bar(&mut p, view.lang, s);
             } else {
                 p.footer(&footer_hints(view.lang, view.tab));
@@ -176,13 +272,22 @@ fn message_bar(p: &mut Painter, text: &str) {
 /// Index of the Browse tab: the one where the country and category pickers apply.
 pub const BROWSE_TAB: usize = 3;
 
-/// The hints of the home screen; the Browse tab trades the tab hint for the two pickers.
+/// The hints of the home screen; the Browse tab trades the tab hint for the two pickers and the Retro tab adds the
+/// guide on Enter.
 pub fn footer_hints(lang: Lang, tab: usize) -> Vec<(&'static str, &'static str)> {
     if tab == BROWSE_TAB {
         vec![
             ("↑↓", tr(lang, Str::HintMove)),
             ("P", tr(lang, Str::HintCountry)),
             ("G", tr(lang, Str::HintGenre)),
+            ("E", tr(lang, Str::HintExt)),
+            ("Esc", tr(lang, Str::HintQuit)),
+        ]
+    } else if tab == RETRO_TAB {
+        vec![
+            ("↑↓", tr(lang, Str::HintMove)),
+            ("Enter", tr(lang, Str::HintGuide)),
+            ("Tab", tr(lang, Str::HintTab)),
             ("E", tr(lang, Str::HintExt)),
             ("Esc", tr(lang, Str::HintQuit)),
         ]
@@ -237,7 +342,34 @@ https://etoiles.example/live.m3u8
 ";
 
     fn view(status: Status, lang: Lang, tab: usize, selected: usize, list: &[Entry]) -> View<'_> {
-        View { status, lang, tab, selected, list, loading: false, empty: Str::NoChannels, notice: None, pick: None, picker: None }
+        View {
+            status,
+            lang,
+            tab,
+            selected,
+            list,
+            loading: false,
+            empty: Str::NoChannels,
+            notice: None,
+            pick: None,
+            picker: None,
+            retro: None,
+            retro_loading: false,
+            retro_notice: None,
+            retro_open: false,
+        }
+    }
+
+    fn sample_guide() -> RetroGuide {
+        RetroGuide {
+            now: "Patriotic Popeye and the Clockwork Machine".into(),
+            remaining: 75,
+            next: vec![
+                RetroNext { title: "The Silent Clocks of Paris".into(), secs: 510 },
+                RetroNext { title: "A Very Long Newsreel Title That Needs Clipping".into(), secs: 3_723 },
+                RetroNext { title: "Rocket Pioneers".into(), secs: 90 },
+            ],
+        }
     }
 
     #[test]
@@ -253,6 +385,7 @@ https://etoiles.example/live.m3u8
             let Ok(fonts) = Fonts::load(lang) else { return }; // skipped without Noto CJK
             let hints = footer_hints(lang, 0);
             let browse_hints = footer_hints(lang, BROWSE_TAB);
+            let retro_hints = footer_hints(lang, RETRO_TAB);
             let pick_hints = picker_hints(lang);
             let tab_w = INNER_W / TAB_COUNT as i32;
             for &s in &TABS {
@@ -260,7 +393,7 @@ https://etoiles.example/live.m3u8
             }
             let mut probe = Canvas::new(SCREEN_W, SCREEN_H, 0);
             let p = Painter { canvas: &mut probe, fonts: &fonts };
-            for h in [&hints[..], &browse_hints[..], &pick_hints[..]] {
+            for h in [&hints[..], &browse_hints[..], &retro_hints[..], &pick_hints[..]] {
                 assert!(p.footer_width(h) <= INNER_W - 8, "{lang:?} {}", p.footer_width(h));
             }
 
@@ -336,6 +469,71 @@ https://etoiles.example/live.m3u8
             pv.pick = Some("Atelier Cinéma (720p)");
             render(&mut picked, &fonts, &pv);
             assert_ne!(picked.to_rgba(), plain, "{lang:?} pick");
+        }
+    }
+
+    #[test]
+    fn durations_are_written_as_minutes_seconds_or_hours_minutes_seconds() {
+        assert_eq!(fmt_duration(0), "0:00");
+        assert_eq!(fmt_duration(59), "0:59");
+        assert_eq!(fmt_duration(60), "1:00");
+        assert_eq!(fmt_duration(3599), "59:59");
+        assert_eq!(fmt_duration(3600), "1:00:00");
+        assert_eq!(fmt_duration(3723), "1:02:03");
+        assert_eq!(fmt_duration(90_000), "25:00:00");
+    }
+
+    #[test]
+    fn the_retro_guide_strings_and_panels_fit_in_every_language() {
+        let entries = vec![
+            Entry { name: "Cartoon Classics".into(), group: Some("Cartoons".into()), ..Default::default() },
+            Entry { name: "Cinéma Français".into(), group: Some("French".into()), ..Default::default() },
+        ];
+        let guide = sample_guide();
+        for lang in LANGS {
+            let Ok(fonts) = Fonts::load(lang) else { return };
+            let mut probe = Canvas::new(SCREEN_W, SCREEN_H, 0);
+            let p = Painter { canvas: &mut probe, fonts: &fonts };
+            assert!(p.footer_width(&footer_hints(lang, RETRO_TAB)) <= INNER_W - 8, "{lang:?} retro hints");
+            for s in [Str::RetroNow, Str::RetroNext, Str::RetroLeft, Str::NoticeNoProgrammes, Str::HintGuide] {
+                assert!(fonts.width(tr(lang, s), 9, true) <= INNER_W - 16, "{lang:?} {s:?}");
+            }
+            // The longest time-left line and the "next" label fit inside the detail panel.
+            let left = format!("25:00:00 {}", tr(lang, Str::RetroLeft));
+            assert!(fonts.width(&left, 9, false) <= INNER_W - 16, "{lang:?} {left}");
+            assert!(fonts.width(&format!("{}:", tr(lang, Str::RetroNext)), 9, true) <= INNER_W - 16, "{lang:?}");
+
+            let render_view = |v: &View| {
+                let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
+                render(&mut c, &fonts, v);
+                c.to_rgba()
+            };
+            let plain = render_view(&view(Status::None, lang, RETRO_TAB, 1, &entries));
+            let mut v = view(Status::None, lang, RETRO_TAB, 1, &entries);
+            v.retro = Some(guide.clone());
+            let with_line = render_view(&v);
+            assert_ne!(with_line, plain, "{lang:?} now line");
+            v.retro_open = true;
+            let detail = render_view(&v);
+            assert_ne!(detail, with_line, "{lang:?} detail panel");
+            assert_ne!(detail, plain, "{lang:?} detail panel");
+            for (loading, notice) in [(true, None), (false, Some(Str::NoticeNoProgrammes)), (false, Some(Str::NoticeNoNetwork))] {
+                let mut v = view(Status::None, lang, RETRO_TAB, 1, &entries);
+                v.retro_loading = loading;
+                v.retro_notice = notice;
+                let _ = render_view(&v);
+                v.retro_open = true;
+                let _ = render_view(&v);
+            }
+            // The detail panel with no matching schedule but a notice keeps the channel name and shows the notice.
+            let mut no_guide = view(Status::None, lang, RETRO_TAB, 1, &entries);
+            no_guide.retro_notice = Some(Str::NoticeNoProgrammes);
+            let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
+            render(&mut c, &fonts, &no_guide);
+            no_guide.retro_open = true;
+            let mut opened = Canvas::new(SCREEN_W, SCREEN_H, 0);
+            render(&mut opened, &fonts, &no_guide);
+            assert_ne!(opened.to_rgba(), c.to_rgba(), "{lang:?} notice panel");
         }
     }
 
