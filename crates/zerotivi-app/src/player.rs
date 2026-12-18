@@ -45,6 +45,8 @@ pub struct Request {
     pub url: String,
     pub video: Option<Size>,
     pub volume: u8,
+    /// Seconds to skip at the start (a Retro programme that is already running); 0 for live streams.
+    pub start_secs: u32,
     /// ALSA device of the speaker.
     pub audio_device: String,
 }
@@ -158,6 +160,11 @@ pub fn build_args(req: &Request) -> Vec<String> {
         }
         args.push("-rw_timeout".into());
         args.push(RW_TIMEOUT_US.to_string());
+    }
+    if req.start_secs > 0 {
+        // Before `-i`: the input is sought, not decoded up to that point.
+        args.push("-ss".into());
+        args.push(req.start_secs.to_string());
     }
     args.push("-i".into());
     args.push(req.url.clone());
@@ -493,11 +500,11 @@ mod tests {
     const VIDEO: Size = Size { width: 320, height: 148 };
 
     fn video_req(url: &str, volume: u8) -> Request {
-        Request { url: url.into(), video: Some(VIDEO), volume, audio_device: DEFAULT_AUDIO_DEVICE.into() }
+        Request { url: url.into(), video: Some(VIDEO), volume, start_secs: 0, audio_device: DEFAULT_AUDIO_DEVICE.into() }
     }
 
     fn audio_req(url: &str, volume: u8) -> Request {
-        Request { url: url.into(), video: None, volume, audio_device: DEFAULT_AUDIO_DEVICE.into() }
+        Request { url: url.into(), video: None, volume, start_secs: 0, audio_device: DEFAULT_AUDIO_DEVICE.into() }
     }
 
     fn has_pair(args: &[String], a: &str, b: &str) -> bool {
@@ -506,6 +513,16 @@ mod tests {
 
     fn index_of(args: &[String], needle: &str) -> Option<usize> {
         args.iter().position(|a| a == needle)
+    }
+
+    #[test]
+    fn a_start_offset_is_an_input_seek_before_the_address() {
+        let mut req = video_req("https://archive.example/f.mp4", 70);
+        assert!(index_of(&build_args(&req), "-ss").is_none());
+        req.start_secs = 125;
+        let args = build_args(&req);
+        assert!(has_pair(&args, "-ss", "125"));
+        assert!(index_of(&args, "-ss").unwrap() < index_of(&args, "-i").unwrap());
     }
 
     #[test]
@@ -740,6 +757,7 @@ mod tests {
         let req = Request {
             url: "https://streams.example/a.m3u8".into(),
             video: Some(Size { width: 2, height: 2 }),
+            start_secs: 0,
             volume: 70,
             audio_device: DEFAULT_AUDIO_DEVICE.into(),
         };

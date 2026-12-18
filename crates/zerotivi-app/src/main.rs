@@ -284,7 +284,11 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                         .ok()
                         .filter(|d| !d.is_empty())
                         .unwrap_or_else(|| player::DEFAULT_AUDIO_DEVICE.into());
-                    player.play(&player::Request { url, video, volume: settings.volume, audio_device });
+                    player.play(&player::Request { url, video, volume: settings.volume, start_secs: 0, audio_device });
+                }
+                Intent::PlayRetro { index, id, name, offset } => {
+                    eprintln!("zerotivi {}: Retro play {name} (id {id}) from {offset}s", t());
+                    retro.resolve(index, &id, offset);
                 }
                 Intent::StopPlayback => {
                     eprintln!("zerotivi {}: stop playback", t());
@@ -333,6 +337,25 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                 Err(reason) => eprintln!("zerotivi {}: Retro channel #{} unavailable: {reason:?}", t(), answer.index),
             }
             app.apply_retro(answer);
+        }
+        if let Some(answer) = retro.take_resolved() {
+            match answer.result {
+                // The user may have pressed Esc while the address was being looked up: only play if the screen still waits.
+                Ok(r) if app.is_playing() => {
+                    eprintln!("zerotivi {}: Retro address found, starting at {}s", t(), r.offset);
+                    let video = Some(player::Size { width: screens::VIDEO_W as u32, height: screens::VIDEO_H as u32 });
+                    let audio_device = std::env::var("ZEROTIVI_AUDIO")
+                        .ok()
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or_else(|| player::DEFAULT_AUDIO_DEVICE.into());
+                    player.play(&player::Request { url: r.url, video, volume: settings.volume, start_secs: r.offset, audio_device });
+                }
+                Ok(_) => {}
+                Err(reason) => {
+                    eprintln!("zerotivi {}: Retro address unavailable: {reason:?}", t());
+                    app.retro_play_failed(answer.index, reason);
+                }
+            }
         }
         let status = external.status();
         if status == Status::Starting && !matches!(app.status(), Status::Starting) {

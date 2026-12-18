@@ -61,13 +61,27 @@ pub struct RetroAnswer {
     pub result: Result<Schedule, Reason>,
 }
 
+/// The address of the programme to play and where in it to start (the clock says how much is already played).
+pub struct Resolved {
+    pub url: String,
+    pub offset: u32,
+}
+
+/// The answer to a [`Retro::resolve`] request.
+pub struct ResolveAnswer {
+    pub index: usize,
+    pub result: Result<Resolved, Reason>,
+}
+
 enum Cmd {
     Load { generation: u64, index: usize, channel: Channel },
+    Resolve { index: usize, id: String, offset: u32 },
     Shutdown,
 }
 
 enum Ev {
     Loaded { generation: u64, answer: RetroAnswer },
+    Resolved(ResolveAnswer),
 }
 
 struct Worker {
@@ -84,6 +98,9 @@ pub struct Retro {
     loading: bool,
     dead: bool,
     pending: Option<usize>,
+    /// A [`Retro::resolve`] request is in the worker or its answer is waiting.
+    resolving: bool,
+    resolved: Option<ResolveAnswer>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -124,6 +141,13 @@ fn load_schedule(fetch: &dyn Fetch, cache: Option<&Cache>, channel: &Channel) ->
     Schedule::new(progs).ok_or(Reason::NoProgrammes)
 }
 
+/// The download address of the programme `id` (the small copy: the built-in screen is 320x170).
+fn resolve(fetch: &dyn Fetch, cache: Option<&Cache>, id: &str, offset: u32) -> Result<Resolved, Reason> {
+    let cache = cache.ok_or(Reason::NoNetwork)?;
+    let url = net::resolve_archive_file(fetch, cache, id, zerotivi_core::archive::Quality::Small).map_err(|e| Reason::from_error(&e))?;
+    Ok(Resolved { url, offset })
+}
+
 fn spawn_worker(
     fetch: Box<dyn Fetch + Send>,
     cache: Option<Cache>,
@@ -134,29 +158,47 @@ fn spawn_worker(
     thread::Builder::new()
         .name("zerotivi-retro".into())
         .spawn(move || {
-            while let Ok(first) = rx.recv() {
-                let mut latest = match first {
-                    Cmd::Load { generation, index, channel } => Some((generation, index, channel)),
-                    Cmd::Shutdown => break,
+            // Resolve requests met while collapsing the loads wait here: none is dropped.
+            let mut later: std::collections::VecDeque<Cmd> = std::collections::VecDeque::new();
+            loop {
+                let first = match later.pop_front() {
+                    Some(c) => c,
+                    None => match rx.recv() {
+                        Ok(c) => c,
+                        Err(_) => break,
+                    },
                 };
-                let mut stop = false;
-                // Latest request wins: anything already queued behind this one is collapsed.
-                while let Ok(cmd) = rx.try_recv() {
-                    match cmd {
-                        Cmd::Load { generation, index, channel } => latest = Some((generation, index, channel)),
-                        Cmd::Shutdown => {
-                            stop = true;
+                match first {
+                    Cmd::Shutdown => break,
+                    Cmd::Resolve { index, id, offset } => {
+                        let result = resolve(&*fetch, cache.as_ref(), &id, offset);
+                        if !emit(&ev_tx, &wake, Ev::Resolved(ResolveAnswer { index, result })) {
                             break;
                         }
                     }
-                }
-                if stop {
-                    break;
-                }
-                let Some((generation, index, channel)) = latest else { continue };
-                let result = load_schedule(&*fetch, cache.as_ref(), &channel);
-                if !emit(&ev_tx, &wake, Ev::Loaded { generation, answer: RetroAnswer { index, result } }) {
-                    break;
+                    Cmd::Load { generation, index, channel } => {
+                        let mut latest = (generation, index, channel);
+                        let mut stop = false;
+                        // Latest load wins: anything already queued behind this one is collapsed.
+                        while let Ok(cmd) = rx.try_recv() {
+                            match cmd {
+                                Cmd::Load { generation, index, channel } => latest = (generation, index, channel),
+                                Cmd::Resolve { .. } => later.push_back(cmd),
+                                Cmd::Shutdown => {
+                                    stop = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if stop {
+                            break;
+                        }
+                        let (generation, index, channel) = latest;
+                        let result = load_schedule(&*fetch, cache.as_ref(), &channel);
+                        if !emit(&ev_tx, &wake, Ev::Loaded { generation, answer: RetroAnswer { index, result } }) {
+                            break;
+                        }
+                    }
                 }
             }
         })
@@ -192,6 +234,8 @@ impl Retro {
             loading: false,
             dead: false,
             pending: None,
+            resolving: false,
+            resolved: None,
             cancel,
         }
     }
@@ -203,7 +247,22 @@ impl Retro {
 
     /// True while the worker is fetching or an answer has not been polled yet.
     pub fn loading(&self) -> bool {
-        self.loading
+        self.loading || self.resolving
+    }
+
+    /// Asks for the address of programme `id` of the channel at `index`, to start `offset` seconds in.
+    pub fn resolve(&mut self, index: usize, id: &str, offset: u32) {
+        self.resolving = true;
+        let cmd = Cmd::Resolve { index, id: id.to_string(), offset };
+        if !self.worker.as_ref().is_some_and(|w| w.tx.send(cmd).is_ok()) {
+            self.resolving = false;
+            self.resolved = Some(ResolveAnswer { index, result: Err(Reason::NoNetwork) });
+        }
+    }
+
+    /// The answer to the last [`Retro::resolve`], once it has arrived (call [`Retro::poll`] first).
+    pub fn take_resolved(&mut self) -> Option<ResolveAnswer> {
+        self.resolved.take()
     }
 
     /// Asks for the schedule of the Retro channel at `index`. Older requests are superseded.
@@ -234,11 +293,19 @@ impl Retro {
     pub fn poll(&mut self) -> Option<RetroAnswer> {
         self.drain_wake();
         let mut answer = None;
-        while let Ok(Ev::Loaded { generation, answer: got }) = self.ev_rx.try_recv() {
-            if generation == self.generation {
-                self.loading = false;
-                self.pending = None;
-                answer = Some(got);
+        while let Ok(ev) = self.ev_rx.try_recv() {
+            match ev {
+                Ev::Loaded { generation, answer: got } => {
+                    if generation == self.generation {
+                        self.loading = false;
+                        self.pending = None;
+                        answer = Some(got);
+                    }
+                }
+                Ev::Resolved(got) => {
+                    self.resolving = false;
+                    self.resolved = Some(got);
+                }
             }
         }
         if answer.is_none() && self.dead {
@@ -254,6 +321,7 @@ impl Retro {
 
     fn shutdown_worker(&mut self) {
         self.loading = false;
+        self.resolving = false;
         self.cancel.store(true, Ordering::SeqCst);
         let Some(worker) = self.worker.take() else { return };
         let Worker { tx, mut join } = worker;
@@ -385,6 +453,53 @@ mod tests {
         assert!(calls[0].contains("classic_cartoons"), "{}", calls[0]);
         assert!(calls[0].contains("rows=400"), "{}", calls[0]);
         assert!(calls[0].ends_with(&format!(" {} {}", net::ARCHIVE_SEARCH_MAX_BYTES, net::TIMEOUT_S)), "{}", calls[0]);
+    }
+
+    #[test]
+    fn a_programme_is_resolved_to_its_download_address_with_the_start_offset() {
+        let dir = TempDir::new("resolve");
+        let files = r#"{"result":[{"name":"popeye.mp4","format":"512Kb MPEG4","width":"320"},{"name":"popeye.ogv","format":"Ogg Video"}]}"#;
+        let fetch =
+            FakeFetch::new(
+                move |u| {
+                    if u.contains("/metadata/popeye") {
+                        Ok(files.as_bytes().to_vec())
+                    } else {
+                        Err(net::NetError::Io("x".into()))
+                    }
+                },
+            );
+        let calls = fetch.calls.clone();
+        let mut retro = Retro::new(Box::new(fetch), Some(Cache::at(dir.0.clone())), cancel());
+        retro.resolve(3, "popeye", 125);
+        assert!(retro.loading());
+        let started = Instant::now();
+        let answer = loop {
+            retro.poll();
+            if let Some(a) = retro.take_resolved() {
+                break a;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2), "no answer");
+            sleep(Duration::from_millis(2));
+        };
+        assert!(!retro.loading());
+        assert_eq!(answer.index, 3);
+        let Ok(r) = answer.result else { panic!("an address") };
+        assert_eq!(r.offset, 125);
+        assert!(r.url.ends_with("/download/popeye/popeye.mp4"), "{}", r.url);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        retro.resolve(4, "unknown", 0);
+        let started = Instant::now();
+        let failed = loop {
+            retro.poll();
+            if let Some(a) = retro.take_resolved() {
+                break a;
+            }
+            assert!(started.elapsed() < Duration::from_secs(2), "no answer");
+            sleep(Duration::from_millis(2));
+        };
+        assert!(matches!(failed.result, Err(Reason::NoNetwork)));
     }
 
     #[test]

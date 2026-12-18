@@ -39,3 +39,4 @@ Work in progress, not released: the app only shows its home screen and there is 
   entries, "Chargement…" / network / curl / no-channels / stale-cache notices, Enter shows name and quality.
   `--demo loading|error` added; `screenshot/{loading,error}_{fr,ja}.png` rendered. Verified by tests with a fake
   `Fetch` only: real `curl`, real iptv-org servers, 5000-row phone feel and the device are NOT checked.
+- Retro: Enter plays what is on the channel now (the Archive address is looked up on the Retro worker, `ffmpeg` starts at the clock's offset with `-ss`); `I` opens the schedule panel. Audio goes to `plughw:CARD=ES8389Audio,DEV=0` (`ZEROTIVI_AUDIO` changes it): ALSA's `default` does not open.

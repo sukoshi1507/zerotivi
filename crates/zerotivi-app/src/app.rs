@@ -90,6 +90,8 @@ pub enum Intent {
     Load(iptv::List),
     /// Fetch the Retro schedule of the channel at this index in `Content.retro` (the app is already marked as loading).
     LoadRetro { index: usize, channel: retro_core::Channel },
+    /// Enter on a Retro channel: find the address of what is on now (`id`) and play it from `offset` seconds in.
+    PlayRetro { index: usize, id: String, name: String, offset: u32 },
     /// Enter on a TV, Radio or Browse row: play this address (`audio_only` on Radio or an audio URL).
     Play { name: String, url: String, audio_only: bool },
     /// Esc while playing: stop the player and go back to the list (it does not quit the app).
@@ -446,6 +448,26 @@ impl App {
         self.intent = Some(Intent::LoadRetro { index, channel });
     }
 
+    /// Enter on the Retro tab: what is on the selected channel now, from the schedule once it is known.
+    fn play_retro(&mut self) {
+        let index = self.selected();
+        let Some(schedule) = self.retro_schedules.get(&index) else { return };
+        let slot = schedule.at((self.clock)());
+        let prog = schedule.programme(slot.index);
+        let (id, name) = (prog.id.clone(), prog.title.clone());
+        self.retro_open = false;
+        self.playback = Some(Playback { name: name.clone(), state: PlayerState::Starting, frame: None });
+        self.intent = Some(Intent::PlayRetro { index, id, name, offset: slot.offset });
+        self.dirty = true;
+    }
+
+    /// The Retro programme's address could not be found: leave the playback screen and say why.
+    pub fn retro_play_failed(&mut self, index: usize, reason: crate::retro::Reason) {
+        self.playback = None;
+        self.retro_error = Some((index, reason.notice()));
+        self.dirty = true;
+    }
+
     fn switch_tab(&mut self, forward: bool) {
         let next = if forward { self.tab.next() } else { self.tab.prev() };
         if next != self.tab {
@@ -535,6 +557,12 @@ impl App {
         let browse = self.tab.index() == BROWSE_TAB;
         match self.direction(key) {
             Key::Char('e' | 'E') => self.intent = Some(Intent::ToggleExt),
+            Key::Char('i' | 'I') if self.tab == Tab::Retro => {
+                if !self.current_list().is_empty() {
+                    self.retro_open = !self.retro_open;
+                    self.dirty = true;
+                }
+            }
             Key::Char('p' | 'P') if browse => self.open_picker(PickKind::Country),
             Key::Char('g' | 'G') if browse => self.open_picker(PickKind::Category),
             Key::Esc => {
@@ -562,13 +590,8 @@ impl App {
                         }
                     }
                 }
-                // Retro rows have no stream address: Enter opens or closes the schedule panel.
-                Tab::Retro => {
-                    if !self.current_list().is_empty() {
-                        self.retro_open = !self.retro_open;
-                        self.dirty = true;
-                    }
-                }
+                // Retro: Enter plays what is on now (the address is looked up first, `I` opens the schedule panel).
+                Tab::Retro => self.play_retro(),
                 // Favs keeps the invented samples: Enter only shows the picked name and quality.
                 Tab::Favs => {
                     if let Some(label) = self.current_list().get(self.selected()).map(pick_label) {
@@ -824,10 +847,8 @@ mod tests {
         assert_eq!(a.tab, Tab::Retro);
         a.take_intent(); // the schedule request of the tab
         a.on_key(Key::Enter);
-        assert_eq!(a.take_intent(), None, "Enter opens the schedule panel, it plays nothing");
+        assert_eq!(a.take_intent(), None, "no schedule yet: nothing to play");
         assert!(a.view().play.is_none());
-        a.on_key(Key::Esc); // closes the panel
-        assert!(!a.want_quit);
         // Favs still shows the picked sample name (Left avoids the Browse tab and its fetch).
         a.on_key(Key::Left);
         a.on_key(Key::Left);
@@ -986,6 +1007,36 @@ mod tests {
     }
 
     #[test]
+    fn enter_on_retro_plays_what_is_on_now_from_the_right_offset_and_i_opens_the_panel() {
+        let (_, clock) = fake_clock(retro_core::EPOCH + 70);
+        let mut a = App::with_clock(Lang::En, Settings::default().arrows, retro_content(), "fr", clock);
+        a.on_key(Key::Tab);
+        a.take_intent();
+        a.on_key(Key::Enter);
+        assert_eq!(a.take_intent(), None, "nothing to play before the schedule is known");
+        a.apply_retro(RetroAnswer { index: 0, result: Ok(schedule(&[("One", 60), ("Two", 120)])) });
+        a.on_key(Key::Char('i'));
+        assert!(a.view().retro_open);
+        a.on_key(Key::Enter);
+        // 70 s after the start: the second programme, 10 s in.
+        let intent = a.take_intent();
+        let Some(Intent::PlayRetro { index, id, name, offset }) = intent else { panic!("{intent:?}") };
+        assert_eq!((index, id.as_str(), name.as_str(), offset), (0, "two", "Two", 10));
+        assert!(a.is_playing());
+        assert!(!a.view().retro_open);
+        // The address could not be found: back to the list with the reason.
+        a.retro_play_failed(0, crate::retro::Reason::NoNetwork);
+        assert!(!a.is_playing());
+        assert_eq!(a.view().retro_notice, Some(Str::NoticeNoNetwork));
+        // Esc during playback stops it and does not quit.
+        a.on_key(Key::Enter);
+        a.take_intent();
+        a.on_key(Key::Esc);
+        assert_eq!(a.take_intent(), Some(Intent::StopPlayback));
+        assert!(!a.want_quit);
+    }
+
+    #[test]
     fn the_retro_tab_asks_one_channel_at_a_time_and_never_at_start() {
         let (_, clock) = fake_clock(retro_core::EPOCH);
         let mut a = App::with_clock(Lang::En, Settings::default().arrows, retro_content(), "fr", clock);
@@ -1064,17 +1115,17 @@ mod tests {
     }
 
     #[test]
-    fn enter_opens_the_retro_guide_and_escape_closes_it_before_quitting() {
+    fn i_opens_the_retro_guide_and_escape_closes_it_before_quitting() {
         let (_, clock) = fake_clock(retro_core::EPOCH);
         let mut a = App::with_clock(Lang::En, Settings::default().arrows, retro_content(), "fr", clock);
         a.on_key(Key::Tab);
         a.take_intent();
         a.apply_retro(RetroAnswer { index: 0, result: Ok(schedule(&[("One", 60)])) });
         a.take_dirty();
-        a.on_key(Key::Enter);
+        a.on_key(Key::Char('i'));
         assert!(a.take_dirty());
         assert!(a.view().retro_open);
-        assert_eq!(a.view().pick, None, "Retro has no playback yet");
+        assert_eq!(a.view().pick, None);
         a.on_key(Key::Esc);
         assert!(!a.view().retro_open);
         assert!(!a.want_quit, "Esc closes the guide first");
@@ -1085,7 +1136,7 @@ mod tests {
         a.on_key(Key::Tab);
         a.take_intent();
         a.apply_retro(RetroAnswer { index: 0, result: Ok(schedule(&[("One", 60)])) });
-        a.on_key(Key::Enter);
+        a.on_key(Key::Char('i'));
         assert!(a.view().retro_open);
         a.on_key(Key::Down);
         assert!(!a.view().retro_open, "moving to another channel closes the guide");
