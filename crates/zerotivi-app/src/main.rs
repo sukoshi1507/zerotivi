@@ -76,6 +76,25 @@ fn main() {
     run(app, &fonts, settings);
 }
 
+/// Where the app's messages go: the Gh0st OS shell keeps them and nothing readable from outside, so they are also written to a
+/// file in the app's own folder (truncated at each start).
+fn log_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()).map(PathBuf::from);
+    let base = base.or_else(|| std::env::var_os("HOME").filter(|d| !d.is_empty()).map(|h| Path::new(&h).join(".local/share")));
+    base.map(|b| b.join("zerotivi/zerotivi.log"))
+}
+
+/// Sends stderr to the log file. Quiet when it cannot (the messages then stay where they were).
+fn log_to_file() {
+    use std::os::fd::AsRawFd;
+    let Some(path) = log_path() else { return };
+    let opened = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::File::create(&path));
+    if let Ok(file) = opened {
+        // SAFETY: both descriptors are valid; dup2 closes nothing we use (stderr is replaced on purpose).
+        unsafe { libc::dup2(file.as_raw_fd(), 2) };
+    }
+}
+
 fn save_settings(s: &Settings) {
     let Some(dir) = config_dir() else { return };
     if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("settings.ini"), s.to_text())) {
@@ -95,6 +114,18 @@ fn sync_settings(settings: &mut Settings, ext: &ext::Ext) {
 }
 
 fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
+    log_to_file();
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| "-".into());
+    eprintln!(
+        "zerotivi {} uid={} XDG_RUNTIME_DIR={} HOME={} output={:?} ext_confirmed={}",
+        env!("CARGO_PKG_VERSION"),
+        // SAFETY: getuid has no preconditions and cannot fail.
+        unsafe { libc::getuid() },
+        var("XDG_RUNTIME_DIR"),
+        var("HOME"),
+        settings.output,
+        settings.ext_confirmed
+    );
     gh0st::catch_signals();
     // before anything that starts a program: the link's descriptor must not be inherited
     let mut shell = gh0st::Shell::new(Instant::now());
@@ -145,12 +176,16 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
         }
         while let Some(intent) = app.take_intent() {
             match intent {
-                Intent::ToggleExt => external.toggle(Instant::now()),
+                Intent::ToggleExt => {
+                    eprintln!("zerotivi: E pressed, external screen was {:?}", external.phase());
+                    external.toggle(Instant::now());
+                }
                 Intent::Answer(yes) => external.answer(yes, Instant::now()),
             }
             sync_settings(&mut settings, &external);
         }
         if external.tick(now) {
+            eprintln!("zerotivi: external screen: {:?}", external.status());
             sync_settings(&mut settings, &external);
         }
         app.set_status(external.status());

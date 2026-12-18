@@ -266,14 +266,20 @@ pub fn write_unit_if_missing(dir: &Path, bin: &str) -> io::Result<bool> {
 
 /// Runs `systemctl --user <args>`; a trait so that the logic is tested without systemd.
 pub trait Runner {
-    fn run(&self, args: &[&str]) -> io::Result<bool>;
+    /// Ok when the command succeeded; Err with what it printed (or why it could not run) when not.
+    fn run(&self, args: &[&str]) -> Result<(), String>;
 }
 
 pub struct Systemctl;
 
 impl Runner for Systemctl {
-    fn run(&self, args: &[&str]) -> io::Result<bool> {
-        Ok(Command::new("systemctl").arg("--user").args(args).output()?.status.success())
+    fn run(&self, args: &[&str]) -> Result<(), String> {
+        let out = Command::new("systemctl").arg("--user").args(args).output().map_err(|e| format!("cannot run systemctl: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let text = String::from_utf8_lossy(&out.stderr);
+        Err(format!("systemctl --user {} failed ({}): {}", args.join(" "), out.status, text.trim()))
     }
 }
 
@@ -342,7 +348,10 @@ impl<R: Runner> SocketConnect<R> {
     fn ensure_unit(&self) -> Result<(), ExtError> {
         let dir = user_unit_dir().ok_or_else(|| ExtError::Other("no home directory".into()))?;
         match write_unit_if_missing(&dir, &self.bin) {
-            Ok(true) => self.runner.run(&["daemon-reload"]).map(|_| ()).map_err(|e| ExtError::Other(format!("systemctl: {e}"))),
+            Ok(true) => {
+                eprintln!("zerotivi: wrote {}", dir.join(UNIT).display());
+                self.runner.run(&["daemon-reload"]).map_err(ExtError::Other)
+            }
             Ok(false) => Ok(()),
             Err(e) => Err(ExtError::Other(format!("cannot write the service unit: {e}"))),
         }
@@ -353,23 +362,26 @@ impl<R: Runner> Connect for SocketConnect<R> {
     fn connect(&mut self) -> Result<Box<dyn Link>, ExtError> {
         match self.open() {
             Ok(link) => return Ok(link),
-            Err(e) if !not_running(&e) => return Err(map(e)),
-            Err(_) => {}
+            Err(e) if !not_running(&e) => {
+                eprintln!("zerotivi: cannot talk to {}: {e}", self.socket.display());
+                return Err(map(e));
+            }
+            Err(e) => eprintln!("zerotivi: {} not answering ({e}), starting the service", self.socket.display()),
         }
         // Not running: have systemd start it, then wait for its socket.
         self.ensure_unit()?;
-        match self.runner.run(&["start", UNIT]) {
-            Ok(true) => {}
-            Ok(false) => return Err(ExtError::Other(format!("systemctl --user start {UNIT} failed (is {} installed?)", self.bin))),
-            Err(e) => return Err(ExtError::Other(format!("cannot run systemctl: {e}"))),
-        }
+        self.runner.run(&["start", UNIT]).map_err(|e| ExtError::Other(format!("{e} (is {} installed?)", self.bin)))?;
+        eprintln!("zerotivi: started {UNIT}");
         let started = Instant::now();
         loop {
             sleep(Duration::from_millis(100));
             match self.open() {
                 Ok(link) => return Ok(link),
                 Err(e) if not_running(&e) && started.elapsed() < self.wait => {}
-                Err(e) => return Err(map(e)),
+                Err(e) => {
+                    eprintln!("zerotivi: cannot talk to {} after starting the service: {e}", self.socket.display());
+                    return Err(map(e));
+                }
             }
         }
     }

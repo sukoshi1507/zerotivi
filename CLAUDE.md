@@ -19,6 +19,8 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
   Today: tabs and a list of six invented sample channels; no media, no network.
 - `packaging/build-deb.sh` builds `dist/ZeroTivi_<version>_rev1_arm64.deb` (both binaries, the `.desktop`, the icon). `packaging/icon.png`
   is a placeholder drawn by `cargo run -p zerotivi-ui --example icon`; replace it with a real family logo (`../zerostack-logos`).
+- The app writes its messages to `~/.local/share/zerotivi/zerotivi.log` (truncated at each start; the Gh0st shell keeps stderr and no
+  journal is readable from `ssh`). Read it with `ssh`, after the owner has tried.
 - Not written yet: media (FFmpeg), network (`curl`). Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
 - `docs/SPEC.md` is in French; it is the reverse-engineering notes and the design, not a promise.
 
@@ -67,6 +69,8 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
 - One try after "yes" showed a white external screen and the app was back on the built-in screen (`output=internal`, `ext_confirmed=1`
   saved); the next try worked. Not explained; the same white as the unexplained `ext_demo` run. If it returns: read the notice
   shown for 4 s on the built-in screen and the log.
+- Owner, 2026-12-18: quitting the app with the external screen on turns it off; starting it again turns it on again (`output=external`
+  is kept when the app leaves). How the app was quit is not known (not tested: SIGTERM in under 3 s).
 - 2026-12-18 (earlier): the first try started the app from `ssh`: it showed part of the Gh0st launcher and the keys did not reach it. That says
   nothing about the app; the `.deb` is the way to test it. Not tested on a device: the app (framebuffer, keyboard, SIGTERM timing),
   and the points taken for granted: `systemctl --user` and the socket in `$XDG_RUNTIME_DIR` from inside the sandbox. Also not tested: the "busy" answer when ScreenExpansionKit's mirror runs, anything under a real video, the `.deb`, the unit file.
