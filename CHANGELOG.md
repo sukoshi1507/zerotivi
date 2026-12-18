@@ -10,10 +10,10 @@ Work in progress, not released: the app only shows its home screen and there is 
 - `zerotivi-proto`: wire protocol and client of that service, with two bring-up tools (`ext_diag`, `ext_demo`).
 - `zerotivi-ui` and `zerotivi-app`: the common layer of the family (canvas, font, widgets, `gh0st.rs`, framebuffer, keys) and a
   home screen with the tabs TV / Retro / Radio / Browse / Favs and a sample list, in French, English, Japanese and Chinese.
-  `zerotivi --demo home --png out.png` renders it without a device. Not tried on a device.
+  `zerotivi --demo home --png out.png` renders it without a device. Runs on a CardputerZero (checked from the launcher).
 - `E` switches to the external screen: the app starts the `zerotivi-ext` service through a systemd user unit it writes itself,
   shows test bands on the external screen and asks whether they are seen (answer or 10 s timeout: back to the built-in screen),
-  then sends every picture there, centred on the 320x240 panel. The built-in screen never goes off. Not tried on a device yet.
+  then sends every picture there, centred on the 320x240 panel. The built-in screen never goes off. Checked on a CardputerZero.
 - Checked on a CardputerZero with the Isolation of the app turned off: `E`, the test bands, the question, then the app's screen on the
   external screen. With the Isolation on and the service started through systemd it said "external screen unavailable" (the sandbox
   refuses `systemctl --user`); with the app driving the panel itself (rev3) it works with the Isolation on, checked on the device.
