@@ -280,7 +280,11 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                         Some(player::Size { width: screens::VIDEO_W as u32, height: screens::VIDEO_H as u32 })
                     };
                     eprintln!("zerotivi {}: play {name} ({})", t(), if audio_only { "audio" } else { "video" });
-                    player.play(&player::Request { url, video, volume: settings.volume });
+                    let audio_device = std::env::var("ZEROTIVI_AUDIO")
+                        .ok()
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or_else(|| player::DEFAULT_AUDIO_DEVICE.into());
+                    player.play(&player::Request { url, video, volume: settings.volume, audio_device });
                 }
                 Intent::StopPlayback => {
                     eprintln!("zerotivi {}: stop playback", t());

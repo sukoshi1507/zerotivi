@@ -23,6 +23,10 @@ use zerotivi_ui::i18n::Str;
 
 /// Connect/read timeout given to ffmpeg's protocols, in microseconds.
 pub const RW_TIMEOUT_US: u64 = 15_000_000;
+/// The speaker of the CardputerZero. ALSA's `default` does not open (PipeWire owns it, `ffmpeg` got ENOTSUPP, checked on the device);
+/// `plughw` converts the format and the channel count. `ZEROTIVI_AUDIO` changes it.
+pub const DEFAULT_AUDIO_DEVICE: &str = "plughw:CARD=ES8389Audio,DEV=0";
+
 /// How long `stop` waits for a killed child to be reaped.
 const STOP_WAIT: Duration = Duration::from_millis(1500);
 /// How long `stop` waits for the reader thread to finish after the child is gone.
@@ -41,6 +45,8 @@ pub struct Request {
     pub url: String,
     pub video: Option<Size>,
     pub volume: u8,
+    /// ALSA device of the speaker.
+    pub audio_device: String,
 }
 
 /// Why playback failed, as a short reason.
@@ -173,7 +179,7 @@ pub fn build_args(req: &Request) -> Vec<String> {
     args.push(volume_filter(req.volume));
     args.push("-f".into());
     args.push("alsa".into());
-    args.push("default".into());
+    args.push(req.audio_device.clone());
     args
 }
 
@@ -487,11 +493,11 @@ mod tests {
     const VIDEO: Size = Size { width: 320, height: 148 };
 
     fn video_req(url: &str, volume: u8) -> Request {
-        Request { url: url.into(), video: Some(VIDEO), volume }
+        Request { url: url.into(), video: Some(VIDEO), volume, audio_device: DEFAULT_AUDIO_DEVICE.into() }
     }
 
     fn audio_req(url: &str, volume: u8) -> Request {
-        Request { url: url.into(), video: None, volume }
+        Request { url: url.into(), video: None, volume, audio_device: DEFAULT_AUDIO_DEVICE.into() }
     }
 
     fn has_pair(args: &[String], a: &str, b: &str) -> bool {
@@ -518,7 +524,7 @@ mod tests {
         assert!(has_pair(&args, "-vn", "-af"));
         assert!(has_pair(&args, "-af", "volume=0.70"));
         assert!(has_pair(&args, "-f", "alsa"));
-        assert_eq!(args.last().map(String::as_str), Some("default"));
+        assert_eq!(args.last().map(String::as_str), Some(DEFAULT_AUDIO_DEVICE));
         // Input options before -i; video output before the audio output.
         let input = index_of(&args, "-i").unwrap();
         let video = index_of(&args, "pipe:1").unwrap();
@@ -731,7 +737,12 @@ mod tests {
             Ok(fake_child(Some(Box::new(read.try_clone().unwrap())), Arc::clone(&exit_in), Arc::clone(&killed_in)))
         });
         let mut player = Player::new(Box::new(spawn));
-        let req = Request { url: "https://streams.example/a.m3u8".into(), video: Some(Size { width: 2, height: 2 }), volume: 70 };
+        let req = Request {
+            url: "https://streams.example/a.m3u8".into(),
+            video: Some(Size { width: 2, height: 2 }),
+            volume: 70,
+            audio_device: DEFAULT_AUDIO_DEVICE.into(),
+        };
         player.play(&req);
         assert_eq!(player.state(), State::Starting);
         assert!(player.is_active());
