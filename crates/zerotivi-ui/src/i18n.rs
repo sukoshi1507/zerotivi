@@ -73,6 +73,7 @@ strings! {
     HintYes: "oui", "yes", "はい", "是";
     HintNo: "non", "no", "いいえ", "否";
     ConfirmExt: "Voyez-vous l'image\nsur l'écran externe ?", "Do you see the picture\non the external screen?", "外部画面に\n画像が見えますか?", "外接屏幕上\n能看到画面吗?";
+    StartingExt: "Écran externe en préparation…", "Starting external screen…", "外部画面を準備中…", "正在准备外接屏幕…";
     NoticeUnavailable: "Écran externe indisponible", "External screen unavailable", "外部画面を使えません", "外接屏幕不可用";
     NoticeBusy: "Écran externe déjà utilisé", "External screen already in use", "外部画面は使用中です", "外接屏幕正在使用";
     NoticeLost: "Écran externe perdu", "External screen lost", "外部画面が切れました", "外接屏幕已断开";

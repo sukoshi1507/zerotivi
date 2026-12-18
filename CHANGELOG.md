@@ -19,6 +19,9 @@ Work in progress, not released: the app only shows its home screen and there is 
   refuses `systemctl --user`); with the app driving the panel itself (rev3) it works with the Isolation on, checked on the device.
 - The app drives the external panel itself by default (the Gh0st OS sandbox refuses `systemctl --user`, so the service cannot be started
   from the app with the Isolation on); `ZEROTIVI_EXT_MODE=service` keeps the service path. A taken EXT port is reported as "in use".
+- The external panel is started and fed from a worker thread: the UI no longer freezes for the 1 to 6 s of a start, a "starting" line is
+  shown, only the latest picture waits, and quitting interrupts a start in progress (not yet checked on a device).
+- `net.rs` (not wired into the screens yet): bounded `curl` with a cache for the iptv-org lists and the Internet Archive.
 - The 5 V of the external screen is not switched back on within 5 s of being cut (a shorter pause left the panel white, measured on a
   CardputerZero); `zerotivi-ext --cycle COUNT OFF_MS` repeats the test bands to measure it.
 - The app writes its messages (and the errors of `systemctl` and of the socket) to `~/.local/share/zerotivi/zerotivi.log`.

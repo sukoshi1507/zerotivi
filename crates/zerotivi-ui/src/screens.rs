@@ -19,6 +19,8 @@ const ROW_H: i32 = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     None,
+    /// The panel is being powered and initialised.
+    Starting,
     /// The picture is also on the external screen.
     ExternalOn,
     /// The test bands are on the external screen: ask whether the user sees them.
@@ -84,16 +86,19 @@ pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
             confirm_box(&mut p, view.lang);
             p.footer(&[("O", tr(view.lang, Str::HintYes)), ("N", tr(view.lang, Str::HintNo))]);
         }
-        Status::Notice(s) => {
-            p.rect(INSET, FOOT_TOP, INNER_W, FOOT_H, BAR);
-            p.rect(INSET, FOOT_TOP, INNER_W, 1, BORDER);
-            p.text_centered(tr(view.lang, s), 9, true, GOLD, INSET, FOOT_TOP + 1, INNER_W, FOOT_H - 1);
-        }
+        Status::Starting => notice_bar(&mut p, view.lang, Str::StartingExt),
+        Status::Notice(s) => notice_bar(&mut p, view.lang, s),
         Status::ExternalOn | Status::None => p.footer(&footer_hints(view.lang)),
     }
     if view.status == Status::ExternalOn {
         p.text_right("EXT", 9, true, GOLD, INSET + 6, INSET + 3);
     }
+}
+
+fn notice_bar(p: &mut Painter, lang: Lang, s: Str) {
+    p.rect(INSET, FOOT_TOP, INNER_W, FOOT_H, BAR);
+    p.rect(INSET, FOOT_TOP, INNER_W, 1, BORDER);
+    p.text_centered(tr(lang, s), 9, true, GOLD, INSET, FOOT_TOP + 1, INNER_W, FOOT_H - 1);
 }
 
 /// The hints of the home screen.
@@ -189,7 +194,7 @@ https://etoiles.example/live.m3u8
             assert_eq!(tr(lang, Str::ConfirmExt).lines().count(), 2);
             let yes_no = [("O", tr(lang, Str::HintYes)), ("N", tr(lang, Str::HintNo))];
             assert!(p.footer_width(&yes_no) <= INNER_W - 8);
-            for s in [Str::NoticeUnavailable, Str::NoticeBusy, Str::NoticeLost, Str::NoticeBack] {
+            for s in [Str::StartingExt, Str::NoticeUnavailable, Str::NoticeBusy, Str::NoticeLost, Str::NoticeBack] {
                 assert!(fonts.width(tr(lang, s), 9, true) <= INNER_W - 12, "{lang:?} {s:?}");
             }
             let render_status = |status| {
@@ -198,7 +203,7 @@ https://etoiles.example/live.m3u8
                 c.to_rgba()
             };
             let plain = render_status(Status::None);
-            for status in [Status::ExternalOn, Status::Confirm, Status::Notice(Str::NoticeBusy)] {
+            for status in [Status::ExternalOn, Status::Confirm, Status::Starting, Status::Notice(Str::NoticeBusy)] {
                 assert_ne!(render_status(status), plain, "{lang:?} {status:?} must look different");
             }
         }

@@ -3,7 +3,10 @@
 use std::{
     io,
     process::Command,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     thread::sleep,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -26,6 +29,42 @@ fn min_off() -> Duration {
 /// When the rail was last switched off, in milliseconds since the Unix epoch. Kept in a file as well, because the app can be
 /// closed and opened again within the cool-down (the first white screen came from that).
 static LAST_OFF: Mutex<Option<u128>> = Mutex::new(None);
+
+/// Set when the app leaves, so a panel start waiting for the rail cool-down or the module start returns at once.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// Makes the current panel start give up its waits and not switch the 5 V on (the app is quitting).
+pub fn interrupt_acquire() {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+/// Allows panel starts again (a new start, not a quit in progress).
+pub fn clear_interrupt() {
+    INTERRUPTED.store(false, Ordering::SeqCst);
+}
+
+fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}
+
+/// Sleeps up to `d`, checking every 20 ms whether a quit asked to interrupt it. False when interrupted.
+fn sleep_interruptible(d: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        if interrupted() {
+            return false;
+        }
+        let left = d.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return true;
+        }
+        sleep(left.min(Duration::from_millis(20)));
+    }
+}
+
+fn interrupted_error() -> HwError {
+    HwError::Failed("panel start interrupted".into())
+}
 
 fn now_ms() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
@@ -108,15 +147,33 @@ impl Hardware for Real {
                 "ScreenExpansionKit is running: stop it with `systemctl --user stop screenexpansion.service`".into(),
             ));
         }
+        if interrupted() {
+            return Err(interrupted_error());
+        }
         let started = Instant::now();
         let wait = cool_down(last_off(), now_ms(), min_off());
         if !wait.is_zero() {
             eprintln!("zerotivi-ext: the 5 V was cut a moment ago, waiting {} ms before switching it on", wait.as_millis());
-            sleep(wait);
+            if !sleep_interruptible(wait) {
+                eprintln!("zerotivi-ext: panel start interrupted during the cool-down");
+                return Err(interrupted_error());
+            }
+        }
+        if interrupted() {
+            return Err(interrupted_error());
         }
         power::set_ext_5v(true).map_err(|e| HwError::Failed(format!("5 V rail: {e}")))?;
         eprintln!("zerotivi-ext: 5 V on");
-        sleep(Duration::from_millis(500)); // let the module start
+        if !sleep_interruptible(Duration::from_millis(500)) {
+            power_off();
+            eprintln!("zerotivi-ext: panel start interrupted after switching the 5 V on");
+            return Err(interrupted_error());
+        }
+        // let the module start
+        if interrupted() {
+            power_off();
+            return Err(interrupted_error());
+        }
         let result = Panel::open(self.speed_hz).and_then(|mut p| p.init().map(|()| p));
         match result {
             Ok(panel) => {
@@ -162,5 +219,20 @@ mod tests {
         assert!(matches!(classify(&io::Error::other("Device or resource busy")), HwError::Busy(_)));
         assert!(matches!(classify(&io::Error::from_raw_os_error(13)), HwError::Failed(_)));
         assert!(matches!(classify(&io::Error::other("no such file")), HwError::Failed(_)));
+    }
+
+    #[test]
+    fn an_interrupted_cool_down_wait_stops_promptly() {
+        clear_interrupt();
+        let flag = std::thread::spawn(|| {
+            sleep(Duration::from_millis(30));
+            interrupt_acquire();
+        });
+        let started = Instant::now();
+        assert!(!sleep_interruptible(Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        flag.join().unwrap();
+        assert!(interrupted(), "the wait was left interrupted");
+        clear_interrupt();
     }
 }

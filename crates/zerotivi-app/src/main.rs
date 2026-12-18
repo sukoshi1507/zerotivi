@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! ZeroTivi: internet TV and radio for the CardputerZero.
 //!
-//!   zerotivi [--lang fr|en|ja|zh] [--demo home|confirm|external|notice --png OUT.png]
+//!   zerotivi [--lang fr|en|ja|zh] [--demo home|starting|confirm|external|notice --png OUT.png]
 //!
 //! `--demo SCENE --png` renders a screen to a file and exits (no display, no keyboard, no settings read).
 //! `E` switches to the external screen of the display kit (see `ext.rs`).
@@ -11,9 +11,11 @@ mod ext;
 mod fb;
 mod gh0st;
 mod input;
+mod net;
 
 use app::{sample_channels, App, Intent};
 use input::{Key, KeyRouter, Keypad, Routed};
+use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zerotivi_core::settings::{Output, Settings};
@@ -49,10 +51,11 @@ fn main() {
     let scene = arg_value(&args, "--demo");
     let status = match scene.as_deref() {
         None | Some("home") => Status::None,
+        Some("starting") => Status::Starting,
         Some("confirm") => Status::Confirm,
         Some("external") => Status::ExternalOn,
         Some("notice") => Status::Notice(Str::NoticeBusy),
-        Some(_) => fail("--demo home|confirm|external|notice"),
+        Some(_) => fail("--demo home|starting|confirm|external|notice"),
     };
     let png = arg_value(&args, "--png");
     // A capture is deterministic: fixed language unless --lang says otherwise, and the default settings.
@@ -105,7 +108,12 @@ fn save_settings(s: &Settings) {
 /// Keeps `output` and `ext_confirmed` in step with the switch, writing the file only when one changed. Not called when
 /// the app leaves: quitting with the external screen on must keep it chosen for the next start.
 fn sync_settings(settings: &mut Settings, ext: &ext::Ext) {
-    let output = if ext.phase() == ext::Phase::On { Output::External } else { Output::Internal };
+    let output = match ext.phase() {
+        ext::Phase::On => Output::External,
+        // Starting is transient before the confirmed state is reached: keep the chosen output until then.
+        ext::Phase::Starting => settings.output,
+        ext::Phase::Off | ext::Phase::Confirming => Output::Internal,
+    };
     if settings.output != output || settings.ext_confirmed != ext.confirmed() {
         settings.output = output;
         settings.ext_confirmed = ext.confirmed();
@@ -204,10 +212,22 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
             external.present(&canvas.to_rgb565(), Instant::now());
             sync_settings(&mut settings, &external);
         }
-        match external.deadline(now) {
-            // a question or a message is waiting for its time: wake for it (the shell link is checked at least that often)
-            Some(d) => gh0st::wait(&keypads.iter().map(Keypad::fd).collect::<Vec<_>>(), d.min(Duration::from_millis(200))),
-            None => shell.sleep(keypads.iter().map(Keypad::fd), now),
+        if external.busy() {
+            // A request is in the worker: include its wake pipe so the answer is handled at once.
+            // Without a pipe (creation failed) poll briefly; when idle the shell's pace still applies.
+            let mut fds: Vec<RawFd> = keypads.iter().map(Keypad::fd).collect();
+            fds.extend(shell.link.fd());
+            let has_wake = external.wake_fd().is_some();
+            fds.extend(external.wake_fd());
+            let poll = if has_wake { Duration::from_millis(200) } else { Duration::from_millis(20) };
+            let poll = external.deadline(now).map_or(poll, |d| d.min(poll));
+            gh0st::wait(&fds, poll);
+        } else {
+            match external.deadline(now) {
+                // a question or a message is waiting for its time: wake for it (the shell link is checked at least that often)
+                Some(d) => gh0st::wait(&keypads.iter().map(Keypad::fd).collect::<Vec<_>>(), d.min(Duration::from_millis(200))),
+                None => shell.sleep(keypads.iter().map(Keypad::fd), now),
+            }
         }
     }
     external.shutdown();
