@@ -58,7 +58,16 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
   full-screen path ran at 35.3 frames a second with the built-in screen idle.
 - Not explained: on one run of `ext_demo` the owner saw white, the bands, then white (no moving bar). Two runs later the same
   tool showed the bar. Not reproduced. If it comes back, run it several times in a row before touching the code.
-- 2026-12-18: the first try started the app from `ssh`: it showed part of the Gh0st launcher and the keys did not reach it. That says
+- 2026-12-18, from the `.deb`, launched from the Gh0st OS home screen, owner looking at both screens: with the **Isolation of the app
+  turned off**, `E` starts `zerotivi-ext` through the user unit the app wrote, the bands appear on the external screen, the question
+  appears on the built-in one, and after "yes" the app's screen is on the external screen. With the Isolation **on**, `E` ended with
+  "external screen unavailable": the cause was not read (the app's messages go to the Gh0st shell, no journal is readable from `ssh`).
+  **Open: make it work with the Isolation on** (the Store default): the suspects are `systemctl --user`, writing the unit under
+  `~/.config/systemd/user`, and the socket in `$XDG_RUNTIME_DIR`. First, make the app write a log in its own home folder.
+- One try after "yes" showed a white external screen and the app was back on the built-in screen (`output=internal`, `ext_confirmed=1`
+  saved); the next try worked. Not explained; the same white as the unexplained `ext_demo` run. If it returns: read the notice
+  shown for 4 s on the built-in screen and the log.
+- 2026-12-18 (earlier): the first try started the app from `ssh`: it showed part of the Gh0st launcher and the keys did not reach it. That says
   nothing about the app; the `.deb` is the way to test it. Not tested on a device: the app (framebuffer, keyboard, SIGTERM timing),
   and the points taken for granted: `systemctl --user` and the socket in `$XDG_RUNTIME_DIR` from inside the sandbox. Also not tested: the "busy" answer when ScreenExpansionKit's mirror runs, anything under a real video, the `.deb`, the unit file.
 - Git repository on `main`, no remote: the GitHub repository is the owner's call.
