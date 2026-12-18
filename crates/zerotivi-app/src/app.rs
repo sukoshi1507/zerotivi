@@ -75,6 +75,8 @@ pub enum Intent {
     Answer(bool),
     /// Fetch this iptv-org list for the Browse tab (the app is already marked as loading).
     Load(iptv::List),
+    /// `L` then Enter: the interface language changed (save it, load its font).
+    SetLang(Lang),
     /// The favourites changed: write them (in this order) to `favourites.m3u`.
     SaveFavourites(Vec<Entry>),
     /// Fetch these Radio Browser stations for the Browse tab (the app is already marked as loading).
@@ -102,6 +104,7 @@ struct Playback {
 enum PickKind {
     Country,
     Category,
+    Lang,
 }
 
 /// An open picker: the codes it can give and the names shown.
@@ -285,7 +288,14 @@ impl App {
             pick: self.pick.as_deref(),
             picker: match (&self.picker, &self.retro_list) {
                 (Some(p), _) => Some(Picker {
-                    title: tr(self.lang, if p.kind == PickKind::Country { Str::PickCountry } else { Str::PickCategory }),
+                    title: tr(
+                        self.lang,
+                        match p.kind {
+                            PickKind::Country => Str::PickCountry,
+                            PickKind::Category => Str::PickCategory,
+                            PickKind::Lang => Str::PickLang,
+                        },
+                    ),
                     items: &p.names,
                     selected: p.selected,
                 }),
@@ -639,6 +649,16 @@ impl App {
         }
     }
 
+    fn open_lang_picker(&mut self) {
+        self.picker = Some(PickerState {
+            kind: PickKind::Lang,
+            codes: zerotivi_ui::i18n::LANGS.iter().map(|l| l.code()).collect(),
+            names: zerotivi_ui::i18n::LANGS.iter().map(|l| l.native_name().to_string()).collect(),
+            selected: self.lang as usize,
+        });
+        self.dirty = true;
+    }
+
     fn open_picker(&mut self, kind: PickKind) {
         let lang = self.lang as usize;
         let current = if self.radio_mode {
@@ -656,6 +676,7 @@ impl App {
             (PickKind::Country, _) => catalog::COUNTRIES,
             (PickKind::Category, false) => catalog::CATEGORIES,
             (PickKind::Category, true) => catalog::RADIO_TAGS,
+            (PickKind::Lang, _) => return,
         };
         let selected = current.and_then(|c| items.iter().position(|(code, _)| *code == c)).unwrap_or(0);
         self.picker = Some(PickerState {
@@ -675,9 +696,15 @@ impl App {
             Key::Up => p.selected = (p.selected + p.codes.len() - 1) % p.codes.len(),
             Key::Down => p.selected = (p.selected + 1) % p.codes.len(),
             Key::Esc => self.picker = None,
+            Key::Enter if p.kind == PickKind::Lang => {
+                let lang = Lang::from_code(p.codes[p.selected]);
+                self.picker = None;
+                self.lang = lang;
+                self.intent = Some(Intent::SetLang(lang));
+            }
             Key::Enter => {
                 let code = p.codes[p.selected].to_string();
-                let country = p.kind == PickKind::Country;
+                let country = p.kind == PickKind::Country; // the language is handled above
                 self.picker = None;
                 if self.radio_mode {
                     self.radio_query = if country { radio::Query::Country(code) } else { radio::Query::Tag(code) };
@@ -742,6 +769,7 @@ impl App {
                 }
             }
             Key::Char('r' | 'R') if browse => self.toggle_radio(),
+            Key::Char('l' | 'L') => self.open_lang_picker(),
             Key::Char('b' | 'B') if self.tab != Tab::Retro => self.toggle_favourite(),
             Key::Char('p' | 'P') if browse => self.open_picker(PickKind::Country),
             Key::Char('g' | 'G') if browse => self.open_picker(PickKind::Category),
@@ -825,6 +853,36 @@ mod tests {
             Some(Intent::SaveFavourites(v)) => v,
             other => panic!("expected SaveFavourites, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn l_opens_the_language_picker_and_enter_changes_the_language() {
+        let mut a = app();
+        assert_eq!(a.lang, Lang::Fr);
+        a.on_key(Key::Char('l'));
+        let pk = a.view().picker.expect("open");
+        assert_eq!(pk.title, tr(Lang::Fr, Str::PickLang));
+        assert_eq!(pk.items, ["Français", "English", "日本語", "中文"]);
+        assert_eq!(pk.selected, 0, "the current language is marked");
+        a.on_key(Key::Down);
+        a.on_key(Key::Enter);
+        assert_eq!(a.take_intent(), Some(Intent::SetLang(Lang::En)));
+        assert_eq!(a.lang, Lang::En);
+        assert!(a.view().picker.is_none());
+        // Reopened, it marks the new language; Esc leaves it unchanged.
+        a.on_key(Key::Char('L'));
+        assert_eq!(a.view().picker.unwrap().selected, 1);
+        a.on_key(Key::Down);
+        a.on_key(Key::Esc);
+        assert_eq!(a.take_intent(), None);
+        assert_eq!(a.lang, Lang::En);
+        // It works on every tab (here Browse, whose own pickers keep working).
+        go_to_browse(&mut a);
+        a.take_intent();
+        a.on_key(Key::Char('l'));
+        a.on_key(Key::Esc);
+        a.on_key(Key::Char('p'));
+        assert_eq!(a.view().picker.unwrap().title, tr(Lang::En, Str::PickCountry));
     }
 
     #[test]

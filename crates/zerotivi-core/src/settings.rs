@@ -41,6 +41,8 @@ pub struct Settings {
     pub ext_confirmed: bool,
     /// iptv-org country code.
     pub country: Option<String>,
+    /// Interface language code (`fr`, `en`, `ja`, `zh`) chosen with `L`; none means follow the system.
+    pub lang: Option<String>,
     extra: Vec<(String, String)>,
 }
 
@@ -53,6 +55,7 @@ impl Default for Settings {
             output: Output::Internal,
             ext_confirmed: false,
             country: None,
+            lang: None,
             extra: vec![],
         }
     }
@@ -67,6 +70,12 @@ fn flag(v: &str) -> Option<bool> {
 }
 
 /// Four different letters or digits.
+/// One of the four interface languages.
+fn lang(v: &str) -> Option<String> {
+    let v = v.trim().to_ascii_lowercase();
+    ["fr", "en", "ja", "zh"].contains(&v.as_str()).then_some(v)
+}
+
 fn arrows(v: &str) -> Option<[char; 4]> {
     let c: Vec<char> = v.chars().collect();
     let a: [char; 4] = c.try_into().ok()?;
@@ -98,6 +107,7 @@ impl Settings {
                 "output" => s.output = Output::parse(v).unwrap_or(s.output),
                 "ext_confirmed" => s.ext_confirmed = flag(v).unwrap_or(s.ext_confirmed),
                 "country" => s.country = country(v).or(s.country),
+                "lang" => s.lang = lang(v).or(s.lang),
                 _ => s.extra.push((k.to_string(), v.to_string())),
             }
         }
@@ -116,6 +126,9 @@ impl Settings {
         if let Some(c) = &self.country {
             out.push_str(&format!("country={c}\n"));
         }
+        if let Some(l) = &self.lang {
+            out.push_str(&format!("lang={l}\n"));
+        }
         for (k, v) in &self.extra {
             out.push_str(&format!("{k}={v}\n"));
         }
@@ -126,6 +139,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_language_is_read_written_and_checked() {
+        assert_eq!(Settings::parse("lang=ja\n").lang.as_deref(), Some("ja"));
+        assert_eq!(Settings::parse("lang= ZH \n").lang.as_deref(), Some("zh"));
+        assert_eq!(Settings::parse("lang=de\n").lang, None, "only the four languages");
+        let s = Settings { lang: Some("en".into()), ..Settings::default() };
+        assert!(s.to_text().contains("lang=en\n"));
+        assert_eq!(Settings::parse(&s.to_text()), s);
+        assert!(!Settings::default().to_text().contains("lang="));
+    }
 
     #[test]
     fn an_empty_file_gives_the_defaults() {

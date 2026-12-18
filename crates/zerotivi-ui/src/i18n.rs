@@ -31,6 +31,11 @@ impl Lang {
         ["fr", "en", "ja", "zh"][self as usize]
     }
 
+    /// The language written in itself, as the picker lists it.
+    pub fn native_name(self) -> &'static str {
+        ["Français", "English", "日本語", "中文"][self as usize]
+    }
+
     pub fn next(self) -> Lang {
         LANGS[(self as usize + 1) % LANGS.len()]
     }
@@ -78,7 +83,9 @@ strings! {
     NoFavs: "Aucun favori (B pour ajouter)", "No favourites (B to add)", "お気に入りなし（Bで追加）", "没有收藏（按B添加）";
     FavAdded: "Ajouté", "Added", "追加", "已添加";
     FavRemoved: "Retiré", "Removed", "削除", "已移除";
-    HintFav: "favori", "fav", "お気に入り", "收藏";
+    HintFav: "fav", "fav", "お気に入り", "收藏";
+    PickLang: "Langue", "Language", "言語", "语言";
+    HintLang: "langue", "lang", "言語", "语言";
     NoticeStale: "Liste en cache (hors ligne)", "Cached list (offline)", "キャッシュのリスト（オフライン）", "缓存列表（离线）";
     HintCountry: "pays", "country", "国", "国家";
     HintGenre: "genre", "genre", "ジャンル", "类别";

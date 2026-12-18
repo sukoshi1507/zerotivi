@@ -72,7 +72,7 @@ fn main() {
     let demo = args.iter().any(|a| a == "--demo");
     let scene = arg_value(&args, "--demo");
     let status = match scene.as_deref() {
-        None | Some("home" | "loading" | "error" | "picker" | "radio") => Status::None,
+        None | Some("home" | "loading" | "error" | "picker" | "radio" | "lang") => Status::None,
         Some("starting") => Status::Starting,
         Some("confirm") => Status::Confirm,
         Some("external") => Status::ExternalOn,
@@ -86,12 +86,16 @@ fn main() {
     }
     // A capture is deterministic: fixed language unless --lang says otherwise, and the default settings.
     let capture = png.is_some() || demo;
+    let settings = if capture { Settings::default() } else { load_settings() };
+    // --lang wins, then the language chosen with `L` (saved), then the system's.
     let lang = match arg_value(&args, "--lang") {
         Some(l) => Lang::from_code(&l),
         None if capture => Lang::default(),
-        None => Lang::from_code(&std::env::var("LANG").unwrap_or_default()),
+        None => match &settings.lang {
+            Some(saved) => Lang::from_code(saved),
+            None => Lang::from_code(&std::env::var("LANG").unwrap_or_default()),
+        },
     };
-    let settings = if capture { Settings::default() } else { load_settings() };
     // The demo never touches the network, the cache or the user's files: only the built-in lists.
     let dir = if capture { None } else { config_dir() };
     let locale = if capture { None } else { tv::locale_from_env() };
@@ -108,6 +112,7 @@ fn main() {
             app.tab = app::Tab::Browse;
             app.set_notice(Some(Str::NoticeNoNetwork));
         }
+        Some("lang") => app.on_key(Key::Char('l')),
         Some("radio") => {
             for key in [Key::Tab, Key::Tab, Key::Enter] {
                 app.on_key(key);
@@ -130,7 +135,7 @@ fn main() {
         screenshot::write_png(Path::new(&out), &canvas.to_rgba(), SCREEN_W as u32, SCREEN_H as u32).unwrap_or_else(|e| fail(&e));
         return;
     }
-    run(app, &fonts, settings);
+    run(app, fonts, settings);
 }
 
 /// Where the app's messages go: the Gh0st OS shell keeps them and nothing readable from outside, so they are also written to a
@@ -189,7 +194,7 @@ fn sync_settings(settings: &mut Settings, ext: &ext::Ext) {
     }
 }
 
-fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
+fn run(mut app: App, mut fonts: Fonts, mut settings: Settings) {
     log_to_file();
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| "-".into());
     eprintln!(
@@ -295,6 +300,17 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                 Intent::SaveFavourites(favs) => {
                     eprintln!("zerotivi {}: favourites: {}", t(), favs.len());
                     save_favourites(&favs);
+                }
+                Intent::SetLang(lang) => {
+                    eprintln!("zerotivi {}: language {}", t(), lang.code());
+                    settings.lang = Some(lang.code().to_string());
+                    save_settings(&settings);
+                    if !fonts.serves(lang) {
+                        match Fonts::load(lang) {
+                            Ok(f) => fonts = f,
+                            Err(e) => eprintln!("zerotivi {}: cannot load the font of {}: {e}", t(), lang.code()),
+                        }
+                    }
                 }
                 Intent::LoadRadio(query) => {
                     eprintln!("zerotivi {}: Browse radio stations: {query:?}", t());
@@ -427,7 +443,7 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
         }
         app.set_status(status);
         if shell.frame(app.take_dirty(), now) {
-            screens::render(&mut canvas, fonts, &app.view());
+            screens::render(&mut canvas, &fonts, &app.view());
             if let Err(e) = framebuffer.present(&canvas) {
                 eprintln!("zerotivi: framebuffer: {e}");
             }
