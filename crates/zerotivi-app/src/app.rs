@@ -4,7 +4,7 @@
 
 use zerotivi_core::m3u::Entry;
 use zerotivi_ui::i18n::Lang;
-use zerotivi_ui::screens::View;
+use zerotivi_ui::screens::{Status, View};
 
 use crate::input::Key;
 
@@ -69,6 +69,15 @@ impl Tab {
     }
 }
 
+/// What the keys ask of the main loop, which owns the external screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// `E`: switch to or from the external screen.
+    ToggleExt,
+    /// The answer to "do you see the picture on the external screen?".
+    Answer(bool),
+}
+
 pub struct App {
     pub lang: Lang,
     pub want_quit: bool,
@@ -77,16 +86,30 @@ pub struct App {
     /// Up, down, left, right (`arrows=` of `settings.ini`).
     arrows: [char; 4],
     channels: Vec<Entry>,
+    status: Status,
+    intent: Option<Intent>,
     dirty: bool,
 }
 
 impl App {
     pub fn new(lang: Lang, arrows: [char; 4], channels: Vec<Entry>) -> Self {
-        Self { lang, want_quit: false, tab: Tab::Tv, selected: 0, arrows, channels, dirty: true }
+        Self { lang, want_quit: false, tab: Tab::Tv, selected: 0, arrows, channels, status: Status::None, intent: None, dirty: true }
     }
 
     pub fn view(&self) -> View<'_> {
-        View { lang: self.lang, tab: self.tab.index(), selected: self.selected, channels: &self.channels }
+        View { status: self.status, lang: self.lang, tab: self.tab.index(), selected: self.selected, channels: &self.channels }
+    }
+
+    /// What the external-screen switch has to say (set by the main loop). A change redraws.
+    pub fn set_status(&mut self, status: Status) {
+        if status != self.status {
+            self.status = status;
+            self.dirty = true;
+        }
+    }
+
+    pub fn take_intent(&mut self) -> Option<Intent> {
+        self.intent.take()
     }
 
     pub fn take_dirty(&mut self) -> bool {
@@ -129,7 +152,17 @@ impl App {
     /// A key went down. Only presses arrive here: long presses stay ignored, as Gh0st OS reserves long Esc and
     /// long Tab.
     pub fn on_key(&mut self, key: Key) {
+        // While the question is on, only the answer counts; Esc means no (it must not quit the app by surprise).
+        if self.status == Status::Confirm {
+            match key {
+                Key::Char('o' | 'O' | 'y' | 'Y') => self.intent = Some(Intent::Answer(true)),
+                Key::Char('n' | 'N') | Key::Esc => self.intent = Some(Intent::Answer(false)),
+                _ => {}
+            }
+            return;
+        }
         match self.direction(key) {
+            Key::Char('e' | 'E') => self.intent = Some(Intent::ToggleExt),
             Key::Esc => {
                 self.want_quit = true;
                 self.dirty = true;
@@ -220,6 +253,42 @@ mod tests {
         assert_eq!(a.selected, 0);
         a.on_key(Key::Char('x'));
         assert_eq!(a.selected, 0, "old default letters no longer move");
+    }
+
+    #[test]
+    fn e_asks_for_the_external_screen_and_the_question_takes_only_its_answers() {
+        let mut a = app();
+        a.on_key(Key::Char('e'));
+        assert_eq!(a.take_intent(), Some(Intent::ToggleExt));
+        assert_eq!(a.take_intent(), None);
+        a.on_key(Key::Char('E'));
+        assert_eq!(a.take_intent(), Some(Intent::ToggleExt));
+
+        a.set_status(Status::Confirm);
+        assert!(a.take_dirty());
+        for k in [Key::Down, Key::Tab, Key::Char('e'), Key::Char('x'), Key::Enter] {
+            a.on_key(k);
+            assert_eq!(a.take_intent(), None, "{k:?} is not an answer");
+        }
+        assert_eq!(a.selected, 0, "the list does not move behind the question");
+        for (k, yes) in [(Key::Char('o'), true), (Key::Char('Y'), true), (Key::Char('n'), false), (Key::Esc, false)] {
+            a.on_key(k);
+            assert_eq!(a.take_intent(), Some(Intent::Answer(yes)), "{k:?}");
+            assert!(!a.want_quit, "Esc during the question does not quit");
+        }
+        a.set_status(Status::None);
+        a.on_key(Key::Esc);
+        assert!(a.want_quit);
+    }
+
+    #[test]
+    fn a_new_status_redraws_and_the_same_one_does_not() {
+        let mut a = app();
+        a.take_dirty();
+        a.set_status(Status::ExternalOn);
+        assert!(a.take_dirty());
+        a.set_status(Status::ExternalOn);
+        assert!(!a.take_dirty());
     }
 
     #[test]

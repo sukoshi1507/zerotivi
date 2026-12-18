@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: MIT
 //! ZeroTivi: internet TV and radio for the CardputerZero.
 //!
-//!   zerotivi [--lang fr|en|ja|zh] [--demo home --png OUT.png]
+//!   zerotivi [--lang fr|en|ja|zh] [--demo home|confirm|external|notice --png OUT.png]
 //!
-//! `--demo home --png` renders the home screen to a file and exits (no display, no keyboard, no settings read).
+//! `--demo SCENE --png` renders a screen to a file and exits (no display, no keyboard, no settings read).
+//! `E` switches to the external screen of the display kit (see `ext.rs`).
 
 mod app;
+mod ext;
 mod fb;
 mod gh0st;
 mod input;
 
-use app::{sample_channels, App};
+use app::{sample_channels, App, Intent};
 use input::{Key, KeyRouter, Keypad, Routed};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
-use zerotivi_core::settings::Settings;
+use std::time::{Duration, Instant};
+use zerotivi_core::settings::{Output, Settings};
+use zerotivi_ui::i18n::Str;
+use zerotivi_ui::screens::Status;
 use zerotivi_ui::screenshot;
 use zerotivi_ui::{screens, Canvas, Fonts, Lang, SCREEN_H, SCREEN_W};
 
@@ -42,9 +46,14 @@ fn load_settings() -> Settings {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let demo = args.iter().any(|a| a == "--demo");
-    if demo && arg_value(&args, "--demo").as_deref() != Some("home") {
-        fail("--demo home");
-    }
+    let scene = arg_value(&args, "--demo");
+    let status = match scene.as_deref() {
+        None | Some("home") => Status::None,
+        Some("confirm") => Status::Confirm,
+        Some("external") => Status::ExternalOn,
+        Some("notice") => Status::Notice(Str::NoticeBusy),
+        Some(_) => fail("--demo home|confirm|external|notice"),
+    };
     let png = arg_value(&args, "--png");
     // A capture is deterministic: fixed language unless --lang says otherwise, and the default settings.
     let capture = png.is_some() || demo;
@@ -54,19 +63,38 @@ fn main() {
         None => Lang::from_code(&std::env::var("LANG").unwrap_or_default()),
     };
     let settings = if capture { Settings::default() } else { load_settings() };
-    let app = App::new(lang, settings.arrows, sample_channels());
+    let mut app = App::new(lang, settings.arrows, sample_channels());
+    app.set_status(status);
     let fonts = Fonts::load(app.lang).unwrap_or_else(|e| fail(&e));
     if let Some(out) = png {
-        // The home screen has no animation: the same arguments give the same pixels at any time.
+        // These screens have no animation: the same arguments give the same pixels at any time.
         let mut canvas = Canvas::new(SCREEN_W, SCREEN_H, 0);
         screens::render(&mut canvas, &fonts, &app.view());
         screenshot::write_png(Path::new(&out), &canvas.to_rgba(), SCREEN_W as u32, SCREEN_H as u32).unwrap_or_else(|e| fail(&e));
         return;
     }
-    run(app, &fonts);
+    run(app, &fonts, settings);
 }
 
-fn run(mut app: App, fonts: &Fonts) {
+fn save_settings(s: &Settings) {
+    let Some(dir) = config_dir() else { return };
+    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("settings.ini"), s.to_text())) {
+        eprintln!("zerotivi: cannot save the settings: {e}");
+    }
+}
+
+/// Keeps `output` and `ext_confirmed` in step with the switch, writing the file only when one changed. Not called when
+/// the app leaves: quitting with the external screen on must keep it chosen for the next start.
+fn sync_settings(settings: &mut Settings, ext: &ext::Ext) {
+    let output = if ext.phase() == ext::Phase::On { Output::External } else { Output::Internal };
+    if settings.output != output || settings.ext_confirmed != ext.confirmed() {
+        settings.output = output;
+        settings.ext_confirmed = ext.confirmed();
+        save_settings(settings);
+    }
+}
+
+fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
     gh0st::catch_signals();
     // before anything that starts a program: the link's descriptor must not be inherited
     let mut shell = gh0st::Shell::new(Instant::now());
@@ -77,11 +105,25 @@ fn run(mut app: App, fonts: &Fonts) {
     }
     let mut router = KeyRouter::default();
     let mut canvas = Canvas::new(SCREEN_W, SCREEN_H, 0);
+    let mut external = match ext::SocketConnect::from_env() {
+        Ok(c) => ext::Ext::new(Box::new(c), settings.ext_confirmed, Instant::now()),
+        Err(e) => {
+            eprintln!("zerotivi: external screen disabled: {e:?}");
+            ext::Ext::new(Box::new(ext::Unavailable), false, Instant::now())
+        }
+    };
+    if settings.output == Output::External {
+        external.start(Instant::now());
+        sync_settings(&mut settings, &external);
+    }
     while !app.want_quit && !gh0st::quit_requested() {
         let now = Instant::now();
         match shell.follow(now, &mut keypads, &mut router, Keypad::discover) {
             Some(gh0st::Change::Pause) => {}
-            Some(gh0st::Change::Resume) => framebuffer.invalidate(),
+            Some(gh0st::Change::Resume) => {
+                framebuffer.invalidate();
+                external.invalidate();
+            }
             None => {}
         }
         for kp in &mut keypads {
@@ -101,14 +143,32 @@ fn run(mut app: App, fonts: &Fonts) {
                 }
             }
         }
+        while let Some(intent) = app.take_intent() {
+            match intent {
+                Intent::ToggleExt => external.toggle(Instant::now()),
+                Intent::Answer(yes) => external.answer(yes, Instant::now()),
+            }
+            sync_settings(&mut settings, &external);
+        }
+        if external.tick(now) {
+            sync_settings(&mut settings, &external);
+        }
+        app.set_status(external.status());
         if shell.frame(app.take_dirty(), now) {
             screens::render(&mut canvas, fonts, &app.view());
             if let Err(e) = framebuffer.present(&canvas) {
                 eprintln!("zerotivi: framebuffer: {e}");
             }
+            external.present(&canvas.to_rgb565(), Instant::now());
+            sync_settings(&mut settings, &external);
         }
-        shell.sleep(keypads.iter().map(Keypad::fd), now);
+        match external.deadline(now) {
+            // a question or a message is waiting for its time: wake for it (the shell link is checked at least that often)
+            Some(d) => gh0st::wait(&keypads.iter().map(Keypad::fd).collect::<Vec<_>>(), d.min(Duration::from_millis(200))),
+            None => shell.sleep(keypads.iter().map(Keypad::fd), now),
+        }
     }
+    external.shutdown();
     // leave a black screen rather than the last picture
     canvas.fill_rect(0, 0, SCREEN_W, SCREEN_H, 0);
     let _ = framebuffer.present(&canvas);

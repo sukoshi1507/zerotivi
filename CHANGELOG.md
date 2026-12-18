@@ -11,5 +11,8 @@ Work in progress, not released: the app only shows its home screen and there is 
 - `zerotivi-ui` and `zerotivi-app`: the common layer of the family (canvas, font, widgets, `gh0st.rs`, framebuffer, keys) and a
   home screen with the tabs TV / Retro / Radio / Browse / Favs and a sample list, in French, English, Japanese and Chinese.
   `zerotivi --demo home --png out.png` renders it without a device. Not tried on a device.
+- `E` switches to the external screen: the app starts the `zerotivi-ext` service through a systemd user unit it writes itself,
+  shows test bands on the external screen and asks whether they are seen (answer or 10 s timeout: back to the built-in screen),
+  then sends every picture there, centred on the 320x240 panel. The built-in screen never goes off. Not tried on a device yet.
 - `zerotivi-core`: M3U lists, the Retro TV schedule (same programme on every device at the same minute), Internet Archive
   and iptv-org helpers, settings.

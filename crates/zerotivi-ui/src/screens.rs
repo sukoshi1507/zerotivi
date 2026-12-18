@@ -15,7 +15,20 @@ const TAB_H: i32 = 16;
 const LIST_TOP: i32 = TAB_TOP + TAB_H + 2;
 const ROW_H: i32 = 16;
 
+/// What the external-screen switch has to say on the home screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    None,
+    /// The picture is also on the external screen.
+    ExternalOn,
+    /// The test bands are on the external screen: ask whether the user sees them.
+    Confirm,
+    /// A short message in place of the key hints.
+    Notice(Str),
+}
+
 pub struct View<'a> {
+    pub status: Status,
     pub lang: Lang,
     pub tab: usize,
     pub selected: usize,
@@ -66,8 +79,41 @@ pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
     p.bar("ZeroTivi", tr(view.lang, Str::Subtitle));
     tab_bar(&mut p, view.lang, view.tab);
     channel_list(&mut p, view.lang, view.selected, view.channels);
-    let hints = [("↑↓", tr(view.lang, Str::HintMove)), ("Tab", tr(view.lang, Str::HintTab)), ("Esc", tr(view.lang, Str::HintQuit))];
-    p.footer(&hints);
+    match view.status {
+        Status::Confirm => {
+            confirm_box(&mut p, view.lang);
+            p.footer(&[("O", tr(view.lang, Str::HintYes)), ("N", tr(view.lang, Str::HintNo))]);
+        }
+        Status::Notice(s) => {
+            p.rect(INSET, FOOT_TOP, INNER_W, FOOT_H, BAR);
+            p.rect(INSET, FOOT_TOP, INNER_W, 1, BORDER);
+            p.text_centered(tr(view.lang, s), 9, true, GOLD, INSET, FOOT_TOP + 1, INNER_W, FOOT_H - 1);
+        }
+        Status::ExternalOn | Status::None => p.footer(&footer_hints(view.lang)),
+    }
+    if view.status == Status::ExternalOn {
+        p.text_right("EXT", 9, true, GOLD, INSET + 6, INSET + 3);
+    }
+}
+
+/// The hints of the home screen.
+pub fn footer_hints(lang: Lang) -> [(&'static str, &'static str); 4] {
+    [("↑↓", tr(lang, Str::HintMove)), ("Tab", tr(lang, Str::HintTab)), ("E", tr(lang, Str::HintExt)), ("Esc", tr(lang, Str::HintQuit))]
+}
+
+const BOX_W: i32 = 236;
+const BOX_H: i32 = 56;
+
+/// The question asked while the test bands are on the external screen.
+fn confirm_box(p: &mut Painter, lang: Lang) {
+    let (x, y) = ((SCREEN_W - BOX_W) / 2, LIST_TOP + 12);
+    p.canvas.bordered(x, y, BOX_W, BOX_H, SURFACE, 2, CREAM);
+    let lines: Vec<&str> = tr(lang, Str::ConfirmExt).lines().collect();
+    let line_h = 16;
+    let top = y + (BOX_H - lines.len() as i32 * line_h) / 2;
+    for (i, l) in lines.iter().enumerate() {
+        p.text_centered(l, 11, true, TEXT, x, top + i as i32 * line_h, BOX_W, line_h);
+    }
 }
 
 #[cfg(test)]
@@ -102,7 +148,7 @@ https://etoiles.example/live.m3u8
         assert_eq!(entries.len(), 6);
         for lang in LANGS {
             let Ok(fonts) = Fonts::load(lang) else { return }; // skipped without Noto CJK
-            let hints = [("↑↓", tr(lang, Str::HintMove)), ("Tab", tr(lang, Str::HintTab)), ("Esc", tr(lang, Str::HintQuit))];
+            let hints = footer_hints(lang);
             let tab_w = INNER_W / TAB_COUNT as i32;
             for &s in &TABS {
                 assert!(fonts.width(tr(lang, s), 9, true) <= tab_w - 2, "{lang:?} {s:?}");
@@ -114,7 +160,7 @@ https://etoiles.example/live.m3u8
             let mut first: Option<Vec<u8>> = None;
             for tab in 0..TAB_COUNT {
                 let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
-                let view = View { lang, tab, selected: 5, channels: &entries };
+                let view = View { status: Status::None, lang, tab, selected: 5, channels: &entries };
                 render(&mut c, &fonts, &view);
                 assert_ne!(c.get(20, LIST_TOP + 5 * ROW_H + 5), Some(BACKGROUND), "{lang:?} {tab}");
                 if tab == 0 {
@@ -122,11 +168,39 @@ https://etoiles.example/live.m3u8
                 }
             }
             let mut again = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            render(&mut again, &fonts, &View { lang, tab: 0, selected: 5, channels: &entries });
+            render(&mut again, &fonts, &View { status: Status::None, lang, tab: 0, selected: 5, channels: &entries });
             assert_eq!(Some(again.to_rgba()), first, "same input, same pixels ({lang:?})");
 
             let mut empty = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            render(&mut empty, &fonts, &View { lang, tab: 4, selected: 0, channels: &[] });
+            render(&mut empty, &fonts, &View { status: Status::None, lang, tab: 4, selected: 0, channels: &[] });
+        }
+    }
+
+    #[test]
+    fn the_external_screen_states_fit_in_every_language() {
+        let entries = zerotivi_core::m3u::parse_str(SAMPLE);
+        for lang in LANGS {
+            let Ok(fonts) = Fonts::load(lang) else { return };
+            let mut probe = Canvas::new(SCREEN_W, SCREEN_H, 0);
+            let p = Painter { canvas: &mut probe, fonts: &fonts };
+            for line in tr(lang, Str::ConfirmExt).lines() {
+                assert!(fonts.width(line, 11, true) <= BOX_W - 12, "{lang:?} {line}");
+            }
+            assert_eq!(tr(lang, Str::ConfirmExt).lines().count(), 2);
+            let yes_no = [("O", tr(lang, Str::HintYes)), ("N", tr(lang, Str::HintNo))];
+            assert!(p.footer_width(&yes_no) <= INNER_W - 8);
+            for s in [Str::NoticeUnavailable, Str::NoticeBusy, Str::NoticeLost, Str::NoticeBack] {
+                assert!(fonts.width(tr(lang, s), 9, true) <= INNER_W - 12, "{lang:?} {s:?}");
+            }
+            let render_status = |status| {
+                let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
+                render(&mut c, &fonts, &View { status, lang, tab: 0, selected: 0, channels: &entries });
+                c.to_rgba()
+            };
+            let plain = render_status(Status::None);
+            for status in [Status::ExternalOn, Status::Confirm, Status::Notice(Str::NoticeBusy)] {
+                assert_ne!(render_status(status), plain, "{lang:?} {status:?} must look different");
+            }
         }
     }
 }

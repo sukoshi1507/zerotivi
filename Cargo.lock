@@ -678,6 +678,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "zerotivi-core",
+ "zerotivi-proto",
  "zerotivi-ui",
 ]
 

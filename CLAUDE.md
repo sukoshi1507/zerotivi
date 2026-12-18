@@ -15,9 +15,9 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
 - `crates/zerotivi-ui`: canvas, font, style, widgets, `i18n` (fr, en, ja, zh), `screenshot` (PNG for `--png`) and the screens
   (`screens`). Common layer copied from `../ZeroJanKenPon`.
 - `crates/zerotivi-app`: the `zerotivi` binary: `fb`, `input`, `gh0st.rs` (copied, unchanged), `app` (state and keys), `main`.
-  Today: tabs and a list of six invented sample channels; no media, no network, no external-screen switch yet.
-- Not written yet: media (FFmpeg), network (`curl`), the `E` switch to the external screen (client of `zerotivi-ext`),
-  `packaging/build-deb.sh`, `packaging/icon.png`. Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
+  `ext` is the `E` switch (state machine with a fake link in its tests, the real socket client and the systemd user unit).
+  Today: tabs and a list of six invented sample channels; no media, no network.
+- Not written yet: media (FFmpeg), network (`curl`), `packaging/build-deb.sh`, `packaging/icon.png`. Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
 - `docs/SPEC.md` is in French; it is the reverse-engineering notes and the design, not a promise.
 
 ## Commands
@@ -28,7 +28,7 @@ cargo fmt --all && cargo clippy --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 packaging/check-version.sh                            # Cargo.toml, app-builder.json and CHANGELOG.md agree
 cargo build --release --target aarch64-unknown-linux-gnu -p zerotivi-app -p zerotivi-ext -p zerotivi-proto --examples
-cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen, no device (fr, en, ja, zh)
+cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen, no device: home, confirm, external, notice; fr en ja zh
 ```
 
 ## Rules
