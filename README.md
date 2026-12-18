@@ -34,7 +34,7 @@ zerotivi-ext --probe                                    # on the device: six col
 ```
 
 Crates: `zerotivi-core`, `zerotivi-proto`, `zerotivi-ext`, `zerotivi-ui` (canvas, font, widgets, four languages),
-`zerotivi-app` (the `zerotivi` binary). Not tried on a device yet.
+`zerotivi-app` (the `zerotivi` binary). The external screen switch (`E`) works on a CardputerZero, with the Isolation of the app on.
 
 Not affiliated with M5Stack, with the seller of the kit, or with any broadcaster.
 

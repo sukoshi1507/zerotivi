@@ -67,8 +67,9 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
   appears on the built-in one, and after "yes" the app's screen is on the external screen. With the Isolation **on**, `E` ended with
   "external screen unavailable": the cause was not read (the app's messages go to the Gh0st shell, no journal is readable from `ssh`).
   Cause read in the app's log (rev2): inside the sandbox `systemctl --user start` fails with "Failed to connect to user scope bus"
-  (the Gh0st contract: systemd is refused, user units are read-only). Hence the direct mode; **to check on the device with the
-  Isolation on: that the sandbox really lets the app open `/dev/spidev0.1`, `/dev/gpiochip0` and write the 5 V file**.
+  (the Gh0st contract: systemd is refused, user units are read-only). Hence the direct mode. **Checked on the device (rev3, app running under
+  `bwrap`, `NoNewPrivs: 1`, so with the Isolation on): `E` works, the sandbox lets the app open `/dev/spidev0.1`, `/dev/gpiochip0` and write the
+  5 V file; the log is clean, `output=external` is saved.** The owner: "ça fonctionne".
 - One try after "yes" showed a white external screen and the app was back on the built-in screen (`output=internal`, `ext_confirmed=1`
   saved); the next try worked. Not explained; the same white as the unexplained `ext_demo` run. If it returns: read the notice
   shown for 4 s on the built-in screen and the log.
