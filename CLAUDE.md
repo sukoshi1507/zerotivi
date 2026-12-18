@@ -22,7 +22,7 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
   `~/.config/zerotivi/<same name>`), the Retro tab shows `data/retro.txt` (built in, same override rule); the Browse tab asks iptv-org on one
   worker thread in `tv.rs` when first shown (`~/.cache/zerotivi`, start country from `Settings.country` else the locale else the
   language), `P` picks a country (`zerotivi_core::catalog`, saved) and `G` a category; Favs keeps the six invented samples; Enter shows
-  the picked channel's name and quality; no media yet.
+  the picked channel's name and quality. Playback is the external `ffmpeg` (`player.rs`: video as RGB565 on a pipe, audio to `plughw:CARD=ES8389Audio,DEV=0`; HLS master playlists are read first and the variant at most 360 lines tall is played, `hls.rs` + `variant.rs`); Retro: Enter lists a channel's programmes, Enter plays one (`retro.rs` worker looks the Archive address up; restarts from 0 if a seek ends before any picture).
 - `packaging/build-deb.sh` builds `dist/ZeroTivi_<version>_rev1_arm64.deb` (both binaries, the `.desktop`, the icon). `packaging/icon.png`
   is a placeholder drawn by `cargo run -p zerotivi-ui --example icon`; replace it with a real family logo (`../zerostack-logos`).
 - The app writes its messages to `~/.local/share/zerotivi/zerotivi.log` (truncated at each start; the Gh0st shell keeps stderr and no
@@ -30,7 +30,7 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
 - `crates/zerotivi-app/src/net.rs`: bounded `curl`, disk cache, loaders for iptv-org and the Archive; tested with a fake runner only (the real
   `curl` and the servers are **not tried**). `load_iptv_cached` (used by the TV tab) also reports a stale cached copy
   and works without a cache.
-- Not written yet: media (FFmpeg), the Retro grid (`retro.rs` is not wired), Radio Browser, a language picker. Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
+- Not written yet: Radio Browser, a language picker, favourites, a demoscene view during radio, a cleaned channel list (about half of `data/channels.m3u` is dead or geo-blocked). Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
 - `docs/SPEC.md` is in French; it is the reverse-engineering notes and the design, not a promise.
 
 ## Commands
@@ -63,6 +63,8 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
 - Publishing (`czdev publish`, tags, releases) only on the user's explicit decision.
 
 ## State
+
+- 2026-12-18, rev10 checked by the owner on the device: radio (France Inter, France Info), TV (France 3 smooth enough with the 360p variant, France 2 starts after ~20 s), Retro lists and plays programmes (Sitcom Gold works, slow to start). Not tried: the real `curl` DNS failures seen once in the sandbox (a network blip?), an orphan `ffmpeg` if the app is killed hard.
 
 - 2026-12-18: `zerotivi-ext` checked on a CardputerZero by the owner, looking at the external screen: test bands, grey, white,
   red, a static bar, a bar moving slowly and at full speed, and a picture sent in 30 strips of 8 rows all as expected; the
