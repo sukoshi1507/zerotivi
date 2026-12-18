@@ -1,0 +1,19 @@
+[package]
+name = "zerotivi-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Internet TV and radio for the CardputerZero"
+
+[[bin]]
+name = "zerotivi"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = "0.2"
+zerotivi-core = { path = "../zerotivi-core" }
+zerotivi-ui = { path = "../zerotivi-ui" }

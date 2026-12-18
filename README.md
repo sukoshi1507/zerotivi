@@ -3,8 +3,8 @@
 Internet TV and radio for the **M5Stack CardputerZero**, with a switch between the built-in screen and the external
 320x240 screen of the flip-up display kit (the one plugged on the **EXT** header).
 
-**Status: work in progress.** The external screen service and the core logic exist and are tested; the app and the package
-do not exist yet. The plan is in [docs/SPEC.md](docs/SPEC.md).
+**Status: work in progress.** The external screen service and the core logic exist and are tested, and the app draws its
+home screen (tabs and a sample list, in four languages); there is no playback yet and no package. The plan is in [docs/SPEC.md](docs/SPEC.md).
 
 ## What exists
 
@@ -26,13 +26,14 @@ do not exist yet. The plan is in [docs/SPEC.md](docs/SPEC.md).
 ## Build
 
 ```sh
-cargo test                                              # 61 tests
+cargo test                                              # 94 tests
+cargo run -p zerotivi-app -- --demo home --png out.png --lang fr   # the home screen, no device
 cargo build --release --target aarch64-unknown-linux-gnu -p zerotivi-ext   # needs aarch64-linux-gnu-gcc
 zerotivi-ext --probe                                    # on the device: six colour bands for 5 s, no socket
 ```
 
-Crates: `zerotivi-core`, `zerotivi-proto`, `zerotivi-ext`. The interface (`zerotivi-ui`) and the app (`zerotivi-app`) are
-not written yet.
+Crates: `zerotivi-core`, `zerotivi-proto`, `zerotivi-ext`, `zerotivi-ui` (canvas, font, widgets, four languages),
+`zerotivi-app` (the `zerotivi` binary). Not tried on a device yet.
 
 Not affiliated with M5Stack, with the seller of the kit, or with any broadcaster.
 

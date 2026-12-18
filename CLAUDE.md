@@ -12,9 +12,12 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
   (one step at a time, held on screen) and `ext_demo`.
 - `crates/zerotivi-ext`: the `zerotivi-ext` service: panel driver (`panel`), 5 V rail (`power`), the real hardware
   (`hardware`), what each message does (`session`, tested with a fake panel), socket loop (`main`).
-- Not written yet: `zerotivi-ui` (canvas, font, widgets, four languages, `--demo ... --png`), `zerotivi-app` (fb, input,
-  `gh0st.rs`, settings, main loop, media), `packaging/build-deb.sh`, `packaging/icon.png`. When they come, copy the common
-  layer from the most recent sibling (`../ZeroJanKenPon` or `../ZeroAIComposer`); do not copy `gh0st.rs` from `zerocart`.
+- `crates/zerotivi-ui`: canvas, font, style, widgets, `i18n` (fr, en, ja, zh), `screenshot` (PNG for `--png`) and the screens
+  (`screens`). Common layer copied from `../ZeroJanKenPon`.
+- `crates/zerotivi-app`: the `zerotivi` binary: `fb`, `input`, `gh0st.rs` (copied, unchanged), `app` (state and keys), `main`.
+  Today: tabs and a list of six invented sample channels; no media, no network, no external-screen switch yet.
+- Not written yet: media (FFmpeg), network (`curl`), the `E` switch to the external screen (client of `zerotivi-ext`),
+  `packaging/build-deb.sh`, `packaging/icon.png`. Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
 - `docs/SPEC.md` is in French; it is the reverse-engineering notes and the design, not a promise.
 
 ## Commands
@@ -24,7 +27,8 @@ mise x rust@stable -- cargo test --release            # or plain: cargo test
 cargo fmt --all && cargo clippy --all-targets --locked -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 packaging/check-version.sh                            # Cargo.toml, app-builder.json and CHANGELOG.md agree
-cargo build --release --target aarch64-unknown-linux-gnu -p zerotivi-ext -p zerotivi-proto --examples
+cargo build --release --target aarch64-unknown-linux-gnu -p zerotivi-app -p zerotivi-ext -p zerotivi-proto --examples
+cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen, no device (fr, en, ja, zh)
 ```
 
 ## Rules
@@ -48,5 +52,8 @@ cargo build --release --target aarch64-unknown-linux-gnu -p zerotivi-ext -p zero
   full-screen path ran at 35.3 frames a second with the built-in screen idle.
 - Not explained: on one run of `ext_demo` the owner saw white, the bands, then white (no moving bar). Two runs later the same
   tool showed the bar. Not reproduced. If it comes back, run it several times in a row before touching the code.
-- Not tested: the "busy" answer when ScreenExpansionKit's mirror runs, anything under a real video, the `.deb`, the unit file.
-- Git repository initialised on `main` (2026-12-18), nothing committed yet. No remote: the GitHub repository is the owner's call.
+- Not tested on a device: the app (framebuffer, keyboard, SIGTERM timing). Also not tested: the "busy" answer when ScreenExpansionKit's mirror runs, anything under a real video, the `.deb`, the unit file.
+- Git repository on `main`, no remote: the GitHub repository is the owner's call.
+- 2026-12-18: `zerotivi-ui` and `zerotivi-app` were scaffolded by an OpenCode `build` agent from the ZeroJanKenPon layer and then
+  re-checked here (fmt, clippy `-D warnings`, doc, 94 tests, the four PNG renders looked at). The agent ran a rustup install of 1.89
+  on its own (a network side effect); the MSRV check itself was not re-run here.

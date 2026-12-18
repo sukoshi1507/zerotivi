@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+//! French, English, Japanese and Simplified Chinese strings. Texts of several lines are separated by `\n`.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    Fr,
+    En,
+    Ja,
+    Zh,
+}
+
+pub const LANGS: [Lang; 4] = [Lang::Fr, Lang::En, Lang::Ja, Lang::Zh];
+
+impl Lang {
+    /// From a locale such as `fr_FR.UTF-8` or `zh_CN`; anything unknown gives French.
+    pub fn from_code(code: &str) -> Lang {
+        let c = code.to_lowercase();
+        if c.starts_with("en") {
+            Lang::En
+        } else if c.starts_with("ja") {
+            Lang::Ja
+        } else if c.starts_with("zh") {
+            Lang::Zh
+        } else {
+            Lang::Fr
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        ["fr", "en", "ja", "zh"][self as usize]
+    }
+
+    pub fn next(self) -> Lang {
+        LANGS[(self as usize + 1) % LANGS.len()]
+    }
+
+    /// Face of the Noto Sans CJK collection (Han glyphs differ: Japanese = 0, Simplified Chinese = 2).
+    pub fn cjk_face(self) -> u32 {
+        if self == Lang::Zh {
+            2
+        } else {
+            0
+        }
+    }
+}
+
+macro_rules! strings {
+    ($($name:ident: $fr:expr, $en:expr, $ja:expr, $zh:expr;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Str { $($name),* }
+
+        pub const ALL: &[Str] = &[$(Str::$name),*];
+
+        pub fn tr(lang: Lang, s: Str) -> &'static str {
+            match s { $(Str::$name => [$fr, $en, $ja, $zh][lang as usize]),* }
+        }
+    };
+}
+
+strings! {
+    TabTv: "TV", "TV", "テレビ", "电视";
+    TabRetro: "Rétro", "Retro", "レトロ", "复古";
+    TabRadio: "Radio", "Radio", "ラジオ", "广播";
+    TabBrowse: "Parcourir", "Browse", "ブラウズ", "浏览";
+    TabFavs: "Favoris", "Favs", "お気に入り", "收藏";
+    Subtitle: "TV et radio en ligne", "Internet TV and radio", "ネットTV・ラジオ", "网络电视与广播";
+    HintMove: "chaîne", "channel", "チャンネル", "频道";
+    HintTab: "onglet", "tab", "タブ", "标签";
+    HintQuit: "quitter", "quit", "終了", "退出";
+    NoChannels: "Aucune chaîne", "No channels", "チャンネルなし", "没有频道";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_string_exists_in_every_language_with_the_same_number_of_lines() {
+        for &s in ALL {
+            for lang in LANGS {
+                assert!(!tr(lang, s).is_empty(), "{lang:?} {s:?}");
+                assert_eq!(tr(lang, s).lines().count(), tr(Lang::Fr, s).lines().count(), "{lang:?} {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_language_follows_the_locale() {
+        assert_eq!(Lang::from_code("ja_JP.UTF-8"), Lang::Ja);
+        assert_eq!(Lang::from_code("C"), Lang::Fr);
+        assert_eq!(Lang::Zh.next(), Lang::Fr);
+    }
+}

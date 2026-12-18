@@ -1,0 +1,20 @@
+[package]
+name = "zerotivi-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Software renderer of the 320x170 ZeroTivi screens, Noto text, widgets, four languages and PNG screenshots"
+
+[lints]
+workspace = true
+
+[dependencies]
+zerotivi-core = { path = "../zerotivi-core" }
+ab_glyph = "0.2"
+memmap2 = "0.9"
+png = "0.17"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[dev-dependencies]
+tempfile = "3"

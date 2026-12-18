@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/zerotivi-core", "crates/zerotivi-proto", "crates/zerotivi-ext"]
+members = ["crates/zerotivi-core", "crates/zerotivi-proto", "crates/zerotivi-ext", "crates/zerotivi-ui", "crates/zerotivi-app"]
 
 [workspace.package]
 version = "0.1.0"
