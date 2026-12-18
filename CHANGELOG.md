@@ -22,6 +22,11 @@ Work in progress, not released: the app only shows its home screen and there is 
 - The external panel is started and fed from a worker thread: the UI no longer freezes for the 1 to 6 s of a start, a "starting" line is
   shown, only the latest picture waits, and quitting interrupts a start in progress (not yet checked on a device).
 - `net.rs` (not wired into the screens yet): bounded `curl` with a cache for the iptv-org lists and the Internet Archive.
+- The owner's own lists: `data/channels.m3u` (TV, 64 channels with their origin as group) and `data/radio.m3u` (30 stations) are built into the
+  program and shown on the TV and Radio tabs, the group at the right of each row; a file of the same name in `~/.config/zerotivi/` replaces
+  them. `data/retro.txt` (`Name | group | Archive query`, 49 channels in 6 groups) fills the Retro tab the same way.
+- The Browse tab is the iptv-org list, fetched when the tab is first shown: `P` picks a country (saved in `settings.ini`), `G` a category
+  (not saved). Not tried with the real `curl` and servers yet.
 - The 5 V of the external screen is not switched back on within 5 s of being cut (a shorter pause left the panel white, measured on a
   CardputerZero); `zerotivi-ext --cycle COUNT OFF_MS` repeats the test bands to measure it.
 - The app writes its messages (and the errors of `systemctl` and of the socket) to `~/.local/share/zerotivi/zerotivi.log`.

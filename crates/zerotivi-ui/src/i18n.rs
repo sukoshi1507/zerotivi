@@ -74,6 +74,13 @@ strings! {
     NoticeCurlMissing: "curl introuvable", "curl not found", "curl が見つかりません", "找不到 curl";
     NoticeNoChannels: "Aucune chaîne iptv-org", "No iptv-org channels", "iptv-org のチャンネルなし", "没有 iptv-org 频道";
     NoticeStale: "Liste en cache (hors ligne)", "Cached list (offline)", "キャッシュのリスト（オフライン）", "缓存列表（离线）";
+    HintCountry: "pays", "country", "国", "国家";
+    HintGenre: "genre", "genre", "ジャンル", "类别";
+    HintPick: "choisir", "pick", "選択", "选择";
+    HintBack: "retour", "back", "戻る", "返回";
+    PickCountry: "Pays", "Country", "国を選ぶ", "选择国家";
+    PickCategory: "Genre", "Category", "ジャンルを選ぶ", "选择类别";
+    NoRetro: "Pas de retro.txt", "No retro.txt", "retro.txt なし", "没有 retro.txt";
     HintExt: "écran ext.", "ext. screen", "外部", "外屏";
     HintYes: "oui", "yes", "はい", "是";
     HintNo: "non", "no", "いいえ", "否";

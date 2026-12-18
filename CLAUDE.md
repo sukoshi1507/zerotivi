@@ -18,10 +18,11 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
   `ext` is the `E` switch: a state machine (tested with a fake link) and two ways to reach the panel, the same session code behind both:
   **direct** (default: the app opens the SPI, GPIO and the 5 V rail itself, as the sandbox leaves them to the user's groups) or the
   **service** (`ZEROTIVI_EXT_MODE=service`: socket client of `zerotivi-ext` plus the systemd user unit, only outside the sandbox).
-  Today: the TV tab asks iptv-org for the country's list (`~/.cache/zerotivi`, country from `Settings.country` else
-  the locale else the language) on one worker thread in `tv.rs`, with loading / failure / stale-cache notices and
-  Enter showing the picked channel's name and quality; the other tabs keep the six invented sample channels; no media
-  yet.
+  Today: the TV and Radio tabs show the owner's lists (`data/channels.m3u`, `data/radio.m3u`, built in through `content.rs`, overridden by
+  `~/.config/zerotivi/<same name>`), the Retro tab shows `data/retro.txt` (built in, same override rule); the Browse tab asks iptv-org on one
+  worker thread in `tv.rs` when first shown (`~/.cache/zerotivi`, start country from `Settings.country` else the locale else the
+  language), `P` picks a country (`zerotivi_core::catalog`, saved) and `G` a category; Favs keeps the six invented samples; Enter shows
+  the picked channel's name and quality; no media yet.
 - `packaging/build-deb.sh` builds `dist/ZeroTivi_<version>_rev1_arm64.deb` (both binaries, the `.desktop`, the icon). `packaging/icon.png`
   is a placeholder drawn by `cargo run -p zerotivi-ui --example icon`; replace it with a real family logo (`../zerostack-logos`).
 - The app writes its messages to `~/.local/share/zerotivi/zerotivi.log` (truncated at each start; the Gh0st shell keeps stderr and no
@@ -29,7 +30,7 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
 - `crates/zerotivi-app/src/net.rs`: bounded `curl`, disk cache, loaders for iptv-org and the Archive; tested with a fake runner only (the real
   `curl` and the servers are **not tried**). `load_iptv_cached` (used by the TV tab) also reports a stale cached copy
   and works without a cache.
-- Not written yet: media (FFmpeg), the Archive/category/language screens, country picker. Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
+- Not written yet: media (FFmpeg), the Retro grid (`retro.rs` is not wired), Radio Browser, a language picker. Do not copy `gh0st.rs` from `zerocart` (its copy diverges).
 - `docs/SPEC.md` is in French; it is the reverse-engineering notes and the design, not a promise.
 
 ## Commands

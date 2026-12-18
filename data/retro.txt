@@ -1,0 +1,63 @@
+# ZeroTivi Retro channels: Name | group | Internet Archive query (the app adds AND mediatype:movies).
+# One group per kind of channel; groups are shown at the right of each row.
+
+# Cartoons
+Cartoon Classics     | Cartoons | collection:classic_cartoons
+Toon Vault           | Cartoons | collection:animationandcartoons
+
+# Television
+Classic TV           | TV       | collection:classic_tv
+Sitcom Gold          | TV       | collection:classic_tv AND subject:(comedy OR sitcom)
+TV Detectives        | TV       | collection:classic_tv AND subject:(crime OR detective OR mystery)
+TV Westerns          | TV       | collection:classic_tv AND subject:western
+Space Age TV         | TV       | collection:classic_tv AND subject:(science fiction)
+Quiz Night           | TV       | collection:classic_tv AND subject:(game show OR quiz)
+Variety Hour         | TV       | collection:classic_tv AND subject:(variety OR music)
+TV Playhouse         | TV       | collection:classic_tv AND subject:(drama OR anthology)
+Kids TV              | TV       | collection:classic_tv AND subject:(children OR kids)
+Computer Chronicles  | TV       | collection:computerchronicles
+
+# Films (genres, then classics)
+Christmas Classics   | Films    | subject:christmas AND collection:(feature_films OR classic_tv OR classic_cartoons)
+Feature Films        | Films    | collection:feature_films
+Family Matinee       | Films    | collection:feature_films AND subject:(family OR children)
+Adventure Club       | Films    | collection:feature_films AND subject:adventure
+Gangland             | Films    | collection:feature_films AND subject:(gangster OR crime)
+Thriller Theatre     | Films    | collection:feature_films AND subject:(thriller OR suspense)
+Romance              | Films    | collection:feature_films AND subject:romance
+Saddle Up            | Films    | collection:feature_films AND subject:western
+Creature Feature     | Films    | collection:SciFi_Horror
+Midnight Horror      | Films    | collection:feature_films AND subject:horror
+Whodunnit            | Films    | collection:feature_films AND subject:(mystery OR detective)
+War Pictures         | Films    | collection:feature_films AND subject:war
+Musicals             | Films    | collection:feature_films AND subject:musical
+Cliffhangers         | Films    | collection:(feature_films OR classic_tv) AND subject:(serial OR cliffhanger)
+Film Noir            | Films    | collection:Film_Noir
+Comedy Classics      | Films    | collection:Comedy_Films
+Silent Cinema        | Films    | collection:silent_films
+
+# Archive footage, ads, educational films, trains, cars, space
+Ad Break             | Archives | collection:classic_tv_commercials
+Prelinger Picks      | Archives | collection:prelinger
+Classroom Films      | Archives | collection:avgeeks
+Drive-In             | Archives | collection:ephemera AND (intermission OR drive-in OR snipe)
+Britain on Film      | Archives | collection:ephemera AND subject:(britain OR british)
+Rail Films           | Archives | collection:ephemera AND subject:(railroad OR railway OR trains)
+Motoring             | Archives | collection:ephemera AND subject:(cars OR automobile OR automobiles)
+Space Race           | Archives | collection:nasa
+
+# French-language channels
+Cinéma Français      | French   | collection:feature_films AND language:(French OR fre OR fra OR fr)
+Film Noir Français   | French   | language:(French OR fre OR fra OR fr) AND (collection:Film_Noir OR subject:(noir OR "film noir" OR policier OR gangster OR polar OR crime OR detective OR thriller)) AND year:[1930 TO 1975]
+Comédie Française    | French   | language:(French OR fre OR fra OR fr) AND subject:(comedy OR comédie OR comedie OR humour OR comique OR sitcom)
+French Silent Cinema | French   | collection:silent_films AND language:(French OR fre OR fra OR fr)
+French Animation     | French   | language:(French OR fre OR fra OR fr) AND subject:(animation OR cartoon OR cartoons OR "dessin animé" OR "film d'animation")
+INA Archive          | French   | subject:"ina.fr"
+
+# Japanese-language channels
+Japanese Classics    | Japanese | language:(Japanese OR jpn OR jap OR ja) AND collection:(feature_films OR silent_films OR SciFi_Horror)
+Samurai Cinema       | Japanese | language:(Japanese OR jpn OR jap OR ja) AND subject:(samurai OR jidaigeki OR ronin)
+Kaiju & Monsters     | Japanese | language:(Japanese OR jpn OR jap OR ja) AND subject:(kaiju OR godzilla OR gamera)
+Japanese Horror      | Japanese | language:(Japanese OR jpn OR jap OR ja) AND subject:(horror OR "ghost story" OR yokai)
+Japanese Silents     | Japanese | language:(Japanese OR jpn OR jap OR ja) AND (collection:silent_films OR (collection:feature_films AND year:[1890 TO 1939]))
+Japanese Animation   | Japanese | collection:animationandcartoons AND (language:(Japanese OR jpn OR jap OR ja) OR subject:(anime OR japan OR japanese))

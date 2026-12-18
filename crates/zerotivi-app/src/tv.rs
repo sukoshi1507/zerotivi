@@ -94,7 +94,7 @@ pub struct Loaded {
 }
 
 enum Cmd {
-    Load { generation: u64, country: String },
+    Load { generation: u64, list: iptv::List },
     Shutdown,
 }
 
@@ -140,10 +140,9 @@ fn emit(tx: &Sender<Ev>, wake: &Option<OwnedFd>, ev: Ev) -> bool {
     true
 }
 
-fn load_list(fetch: &dyn Fetch, cache: Option<&Cache>, country: &str) -> Result<Loaded, Reason> {
-    let list = iptv::List::Country(country.to_string());
+fn load_list(fetch: &dyn Fetch, cache: Option<&Cache>, list: &iptv::List) -> Result<Loaded, Reason> {
     let opts = iptv::Options::for_screen();
-    let (entries, stale) = net::load_iptv_cached(fetch, cache, &list, &opts).map_err(|e| Reason::from_error(&e))?;
+    let (entries, stale) = net::load_iptv_cached(fetch, cache, list, &opts).map_err(|e| Reason::from_error(&e))?;
     if entries.is_empty() {
         return Err(Reason::NoChannels);
     }
@@ -162,14 +161,14 @@ fn spawn_worker(
         .spawn(move || {
             while let Ok(first) = rx.recv() {
                 let mut latest = match first {
-                    Cmd::Load { generation, country } => Some((generation, country)),
+                    Cmd::Load { generation, list } => Some((generation, list)),
                     Cmd::Shutdown => break,
                 };
                 let mut stop = false;
                 // Latest request wins: anything already queued behind this one is collapsed.
                 while let Ok(cmd) = rx.try_recv() {
                     match cmd {
-                        Cmd::Load { generation, country } => latest = Some((generation, country)),
+                        Cmd::Load { generation, list } => latest = Some((generation, list)),
                         Cmd::Shutdown => {
                             stop = true;
                             break;
@@ -179,8 +178,8 @@ fn spawn_worker(
                 if stop {
                     break;
                 }
-                let Some((generation, country)) = latest else { continue };
-                let result = load_list(&*fetch, cache.as_ref(), &country);
+                let Some((generation, list)) = latest else { continue };
+                let result = load_list(&*fetch, cache.as_ref(), &list);
                 if !emit(&ev_tx, &wake, Ev::Loaded { generation, result }) {
                     break;
                 }
@@ -223,11 +222,11 @@ impl Tv {
         self.loading
     }
 
-    /// Asks for the country's list. Older requests are superseded.
-    pub fn load(&mut self, country: &str) {
+    /// Asks for a list (a country or a category). Older requests are superseded.
+    pub fn load(&mut self, list: &iptv::List) {
         self.generation = self.generation.wrapping_add(1);
         self.loading = true;
-        let cmd = Cmd::Load { generation: self.generation, country: country.to_string() };
+        let cmd = Cmd::Load { generation: self.generation, list: list.clone() };
         let sent = self.worker.as_ref().is_some_and(|w| w.tx.send(cmd).is_ok());
         if !sent {
             self.dead = true;
@@ -400,7 +399,7 @@ mod tests {
         let mut tv = Tv::new(Box::new(fetch), Some(cache), cancel());
         assert!(!tv.loading());
         assert!(tv.wake_fd().is_some());
-        tv.load("fr");
+        tv.load(&iptv::List::Country("fr".into()));
         assert!(tv.loading());
         let got = wait_answer(&mut tv, Duration::from_secs(2)).expect("an answer").expect("a list");
         assert!(!tv.loading());
@@ -419,21 +418,21 @@ mod tests {
     fn failures_are_told_apart_as_short_reasons() {
         let bad_fetch = FakeFetch::new(|_| Err(net::NetError::NotInstalled));
         let mut tv = Tv::new(Box::new(bad_fetch), None, cancel());
-        tv.load("fr");
+        tv.load(&iptv::List::Country("fr".into()));
         assert_eq!(wait_answer(&mut tv, Duration::from_secs(2)), Some(Err(Reason::CurlMissing)));
         assert_eq!(Reason::CurlMissing.notice(), Str::NoticeCurlMissing);
         tv.shutdown();
 
         let offline = FakeFetch::new(|_| Err(net::NetError::Timeout));
         let mut tv = Tv::new(Box::new(offline), None, cancel());
-        tv.load("fr");
+        tv.load(&iptv::List::Country("fr".into()));
         assert_eq!(wait_answer(&mut tv, Duration::from_secs(2)), Some(Err(Reason::NoNetwork)));
         assert_eq!(Reason::NoNetwork.notice(), Str::NoticeNoNetwork);
         tv.shutdown();
 
         let empty = FakeFetch::new(|_| Ok(b"#EXTM3U\n#EXTINF:-1,Only [Geo-blocked]\nhttps://streams.example/x\n".to_vec()));
         let mut tv = Tv::new(Box::new(empty), None, cancel());
-        tv.load("fr");
+        tv.load(&iptv::List::Country("fr".into()));
         assert_eq!(wait_answer(&mut tv, Duration::from_secs(2)), Some(Err(Reason::NoChannels)));
         assert_eq!(Reason::NoChannels.notice(), Str::NoticeNoChannels);
         tv.shutdown();
@@ -455,13 +454,13 @@ mod tests {
             }
         });
         let mut tv = Tv::new(Box::new(fetch), Some(cache), cancel());
-        tv.load("be");
+        tv.load(&iptv::List::Country("be".into()));
         let first = wait_answer(&mut tv, Duration::from_secs(2)).unwrap().unwrap();
         assert_eq!((first.entries.len(), first.stale), (1, false));
 
         now.store(1_000 + net::PLAYLIST_MAX_AGE_S, Ordering::SeqCst);
         failing.store(true, Ordering::SeqCst);
-        tv.load("be");
+        tv.load(&iptv::List::Country("be".into()));
         let second = wait_answer(&mut tv, Duration::from_secs(2)).unwrap().unwrap();
         assert_eq!((second.entries.len(), second.stale), (1, true));
         assert_eq!(second.entries[0].name, "Cached One (480p)");
@@ -490,13 +489,13 @@ mod tests {
         });
         let calls = fetch.calls.clone();
         let mut tv = Tv::new(Box::new(fetch), None, cancel());
-        tv.load("fr");
+        tv.load(&iptv::List::Country("fr".into()));
         let (lock, signal) = &*gate;
         let mut open = lock.lock().unwrap();
         while !entered.load(Ordering::SeqCst) {
             open = signal.wait(open).unwrap();
         }
-        tv.load("be");
+        tv.load(&iptv::List::Country("be".into()));
         *open = true;
         signal.notify_all();
         drop(open);
@@ -525,7 +524,7 @@ mod tests {
         });
         let entered_wait = Arc::clone(&entered);
         let mut tv = Tv::new(Box::new(fetch), None, Arc::clone(&flag));
-        tv.load("fr");
+        tv.load(&iptv::List::Country("fr".into()));
         let started = Instant::now();
         while !entered_wait.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(2) {
             sleep(Duration::from_millis(2));

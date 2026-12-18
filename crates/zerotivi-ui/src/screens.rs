@@ -29,21 +29,29 @@ pub enum Status {
     Notice(Str),
 }
 
+/// A list the user picks one item from (country, category), drawn over the channel list.
+pub struct Picker<'a> {
+    pub title: Str,
+    pub items: &'a [String],
+    pub selected: usize,
+}
+
 pub struct View<'a> {
     pub status: Status,
     pub lang: Lang,
     pub tab: usize,
     pub selected: usize,
-    /// The TV tab's list (iptv-org, or the demo samples).
-    pub channels: &'a [Entry],
-    /// The sample list of the other tabs.
-    pub samples: &'a [Entry],
-    /// The TV list is being fetched and there is nothing to show yet.
+    /// The list of the current tab.
+    pub list: &'a [Entry],
+    /// The list is being fetched and there is nothing to show yet.
     pub loading: bool,
-    /// A message about the TV list (cache, network error), kept until the next answer.
+    /// What to say in place of "no channels" on an empty list.
+    pub empty: Str,
+    /// A message about the Browse list (cache, network error), kept until the next answer.
     pub notice: Option<Str>,
     /// A channel picked with Enter: its name and quality (no playback yet).
     pub pick: Option<&'a str>,
+    pub picker: Option<Picker<'a>>,
 }
 
 fn tab_bar(p: &mut Painter, lang: Lang, active: usize) {
@@ -63,25 +71,56 @@ fn tab_bar(p: &mut Painter, lang: Lang, active: usize) {
 }
 
 /// Only the rows around `selected` are drawn: the list stays cheap with thousands of entries.
-fn channel_list(p: &mut Painter, lang: Lang, selected: usize, channels: &[Entry], loading: bool) {
-    if channels.is_empty() {
-        let s = if loading { Str::Loading } else { Str::NoChannels };
-        p.text_centered(tr(lang, s), 10, false, DIM, INSET, LIST_TOP, INNER_W, 40);
-        return;
-    }
+/// `label(i)` gives the text of row `i` and, when there is one, a small group shown at the right.
+fn rows<'a>(p: &mut Painter, selected: usize, len: usize, label: impl Fn(usize) -> (&'a str, Option<&'a str>)) {
     let rows = (((FOOT_TOP - LIST_TOP) / ROW_H).max(1)) as usize;
-    let selected = selected.min(channels.len() - 1);
+    let selected = selected.min(len.saturating_sub(1));
     let first = if selected >= rows { selected + 1 - rows } else { 0 };
-    for (i, e) in channels.iter().enumerate().skip(first).take(rows) {
+    for i in (first..len).take(rows) {
         let y = LIST_TOP + (i - first) as i32 * ROW_H;
         let chosen = i == selected;
         if chosen {
             p.canvas.fill_rounded(INSET, y, INNER_W, ROW_H - 1, SURFACE);
             p.rect(INSET, y, 3, ROW_H - 1, ACCENT);
         }
+        let (name, group) = label(i);
         let name_x = INSET + 10;
-        let name_w = INNER_W - 16;
-        p.text(&e.name, 10, chosen, if chosen { TEXT } else { CREAM }, name_x, y + 2, Some(name_w));
+        let mut name_w = INNER_W - 16;
+        if let Some(g) = group {
+            let g = p.fonts.clip(g, 8, false, INNER_W / 3);
+            let gw = p.fonts.width(&g, 8, false);
+            p.text(&g, 8, false, DIM, INSET + INNER_W - gw - 6, y + 4, None);
+            name_w -= gw + 8;
+        }
+        p.text(name, 10, chosen, if chosen { TEXT } else { CREAM }, name_x, y + 2, Some(name_w));
+    }
+}
+
+fn channel_list(p: &mut Painter, view: &View) {
+    let list = view.list;
+    if list.is_empty() {
+        let s = if view.loading { Str::Loading } else { view.empty };
+        p.text_centered(tr(view.lang, s), 10, false, DIM, INSET, LIST_TOP, INNER_W, 40);
+        return;
+    }
+    rows(p, view.selected, list.len(), |i| (list[i].name.as_str(), list[i].group.as_deref()));
+}
+
+fn picker_list(p: &mut Painter, lang: Lang, picker: &Picker) {
+    p.text(tr(lang, picker.title), 9, true, GOLD, INSET + 10, LIST_TOP, None);
+    // The title takes the first row.
+    let items = picker.items;
+    let shown = ((FOOT_TOP - LIST_TOP) / ROW_H - 1).max(1) as usize;
+    let selected = picker.selected.min(items.len().saturating_sub(1));
+    let first = if selected >= shown { selected + 1 - shown } else { 0 };
+    for i in (first..items.len()).take(shown) {
+        let y = LIST_TOP + ROW_H + (i - first) as i32 * ROW_H;
+        let chosen = i == selected;
+        if chosen {
+            p.canvas.fill_rounded(INSET, y, INNER_W, ROW_H - 1, SURFACE);
+            p.rect(INSET, y, 3, ROW_H - 1, ACCENT);
+        }
+        p.text(&items[i], 10, chosen, if chosen { TEXT } else { CREAM }, INSET + 10, y + 2, Some(INNER_W - 16));
     }
 }
 
@@ -91,8 +130,10 @@ pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
     p.frame();
     p.bar("ZeroTivi", tr(view.lang, Str::Subtitle));
     tab_bar(&mut p, view.lang, view.tab);
-    let (channels, loading) = if view.tab == 0 { (view.channels, view.loading) } else { (view.samples, false) };
-    channel_list(&mut p, view.lang, view.selected, channels, loading);
+    match &view.picker {
+        Some(picker) => picker_list(&mut p, view.lang, picker),
+        None => channel_list(&mut p, view),
+    }
     match view.status {
         Status::Confirm => {
             confirm_box(&mut p, view.lang);
@@ -100,14 +141,16 @@ pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
         }
         Status::Starting => notice_bar(&mut p, view.lang, Str::StartingExt),
         Status::Notice(s) => notice_bar(&mut p, view.lang, s),
-        Status::ExternalOn => p.footer(&footer_hints(view.lang)),
+        Status::ExternalOn => p.footer(&footer_hints(view.lang, view.tab)),
         Status::None => {
-            if let Some(pick) = view.pick {
+            if view.picker.is_some() {
+                p.footer(&picker_hints(view.lang));
+            } else if let Some(pick) = view.pick {
                 message_bar(&mut p, pick);
             } else if let Some(s) = view.notice {
                 notice_bar(&mut p, view.lang, s);
             } else {
-                p.footer(&footer_hints(view.lang));
+                p.footer(&footer_hints(view.lang, view.tab));
             }
         }
     }
@@ -130,9 +173,31 @@ fn message_bar(p: &mut Painter, text: &str) {
     p.text_centered(&clipped, 9, true, GOLD, INSET, FOOT_TOP + 1, INNER_W, FOOT_H - 1);
 }
 
-/// The hints of the home screen.
-pub fn footer_hints(lang: Lang) -> [(&'static str, &'static str); 4] {
-    [("↑↓", tr(lang, Str::HintMove)), ("Tab", tr(lang, Str::HintTab)), ("E", tr(lang, Str::HintExt)), ("Esc", tr(lang, Str::HintQuit))]
+/// Index of the Browse tab: the one where the country and category pickers apply.
+pub const BROWSE_TAB: usize = 3;
+
+/// The hints of the home screen; the Browse tab trades the tab hint for the two pickers.
+pub fn footer_hints(lang: Lang, tab: usize) -> Vec<(&'static str, &'static str)> {
+    if tab == BROWSE_TAB {
+        vec![
+            ("↑↓", tr(lang, Str::HintMove)),
+            ("P", tr(lang, Str::HintCountry)),
+            ("G", tr(lang, Str::HintGenre)),
+            ("E", tr(lang, Str::HintExt)),
+            ("Esc", tr(lang, Str::HintQuit)),
+        ]
+    } else {
+        vec![
+            ("↑↓", tr(lang, Str::HintMove)),
+            ("Tab", tr(lang, Str::HintTab)),
+            ("E", tr(lang, Str::HintExt)),
+            ("Esc", tr(lang, Str::HintQuit)),
+        ]
+    }
+}
+
+pub fn picker_hints(lang: Lang) -> [(&'static str, &'static str); 3] {
+    [("↑↓", tr(lang, Str::HintMove)), ("Enter", tr(lang, Str::HintPick)), ("Esc", tr(lang, Str::HintBack))]
 }
 
 const BOX_W: i32 = 236;
@@ -171,8 +236,8 @@ https://cuisine.example/live.m3u8
 https://etoiles.example/live.m3u8
 ";
 
-    fn view<'a>(status: Status, lang: Lang, tab: usize, selected: usize, channels: &'a [Entry], samples: &'a [Entry]) -> View<'a> {
-        View { status, lang, tab, selected, channels, samples, loading: false, notice: None, pick: None }
+    fn view(status: Status, lang: Lang, tab: usize, selected: usize, list: &[Entry]) -> View<'_> {
+        View { status, lang, tab, selected, list, loading: false, empty: Str::NoChannels, notice: None, pick: None, picker: None }
     }
 
     #[test]
@@ -186,19 +251,23 @@ https://etoiles.example/live.m3u8
         assert_eq!(entries.len(), 6);
         for lang in LANGS {
             let Ok(fonts) = Fonts::load(lang) else { return }; // skipped without Noto CJK
-            let hints = footer_hints(lang);
+            let hints = footer_hints(lang, 0);
+            let browse_hints = footer_hints(lang, BROWSE_TAB);
+            let pick_hints = picker_hints(lang);
             let tab_w = INNER_W / TAB_COUNT as i32;
             for &s in &TABS {
                 assert!(fonts.width(tr(lang, s), 9, true) <= tab_w - 2, "{lang:?} {s:?}");
             }
             let mut probe = Canvas::new(SCREEN_W, SCREEN_H, 0);
             let p = Painter { canvas: &mut probe, fonts: &fonts };
-            assert!(p.footer_width(&hints) <= INNER_W - 8, "{lang:?} {}", p.footer_width(&hints));
+            for h in [&hints[..], &browse_hints[..], &pick_hints[..]] {
+                assert!(p.footer_width(h) <= INNER_W - 8, "{lang:?} {}", p.footer_width(h));
+            }
 
             let mut first: Option<Vec<u8>> = None;
             for tab in 0..TAB_COUNT {
                 let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
-                let v = view(Status::None, lang, tab, 5, &entries, &entries);
+                let v = view(Status::None, lang, tab, 5, &entries);
                 render(&mut c, &fonts, &v);
                 assert_ne!(c.get(20, LIST_TOP + 5 * ROW_H + 5), Some(BACKGROUND), "{lang:?} {tab}");
                 if tab == 0 {
@@ -206,11 +275,11 @@ https://etoiles.example/live.m3u8
                 }
             }
             let mut again = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            render(&mut again, &fonts, &view(Status::None, lang, 0, 5, &entries, &entries));
+            render(&mut again, &fonts, &view(Status::None, lang, 0, 5, &entries));
             assert_eq!(Some(again.to_rgba()), first, "same input, same pixels ({lang:?})");
 
             let mut empty = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            render(&mut empty, &fonts, &view(Status::None, lang, 4, 0, &[], &[]));
+            render(&mut empty, &fonts, &view(Status::None, lang, 4, 0, &[]));
         }
     }
 
@@ -243,7 +312,7 @@ https://etoiles.example/live.m3u8
             }
             let render_status = |status| {
                 let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
-                render(&mut c, &fonts, &view(status, lang, 0, 0, &entries, &entries));
+                render(&mut c, &fonts, &view(status, lang, 0, 0, &entries));
                 c.to_rgba()
             };
             let plain = render_status(Status::None);
@@ -253,17 +322,17 @@ https://etoiles.example/live.m3u8
 
             // The loading placeholder (empty list) and the TV notice differ from the plain screen too.
             let mut loading = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            let mut lv = view(Status::None, lang, 0, 0, &[], &[]);
+            let mut lv = view(Status::None, lang, 0, 0, &[]);
             lv.loading = true;
             render(&mut loading, &fonts, &lv);
             assert_ne!(loading.to_rgba(), plain, "{lang:?} loading");
             let mut notice = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            let mut nv = view(Status::None, lang, 0, 0, &entries, &entries);
+            let mut nv = view(Status::None, lang, 0, 0, &entries);
             nv.notice = Some(Str::NoticeNoNetwork);
             render(&mut notice, &fonts, &nv);
             assert_ne!(notice.to_rgba(), plain, "{lang:?} notice");
             let mut picked = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            let mut pv = view(Status::None, lang, 0, 0, &entries, &entries);
+            let mut pv = view(Status::None, lang, 0, 0, &entries);
             pv.pick = Some("Atelier Cinéma (720p)");
             render(&mut picked, &fonts, &pv);
             assert_ne!(picked.to_rgba(), plain, "{lang:?} pick");
@@ -285,20 +354,50 @@ https://etoiles.example/live.m3u8
         let accent_row = |canvas: &Canvas| (0..rows).find(|&r| canvas.get(INSET, LIST_TOP + r as i32 * ROW_H) == Some(ACCENT));
         for &(selected, expected) in &[(0usize, 0usize), (5, 5), (6, 5), (2500, 5), (4999, 5)] {
             let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
-            render(&mut c, &fonts, &view(Status::None, Lang::En, 0, selected, &entries, &entries));
+            render(&mut c, &fonts, &view(Status::None, Lang::En, 0, selected, &entries));
             assert_eq!(accent_row(&c), Some(expected), "selected {selected}");
         }
     }
 
     #[test]
-    fn the_other_tabs_keep_their_own_list() {
-        let samples = vec![Entry { name: "Sample One".into(), url: "https://one.example/x".into(), ..Default::default() }];
-        let tv = vec![Entry { name: "Channel One".into(), url: "https://tv.example/x".into(), ..Default::default() }];
+    fn a_group_is_shown_at_the_right_and_the_picker_replaces_the_list() {
+        let list =
+            vec![Entry { name: "France 2".into(), url: "https://a.example/x".into(), group: Some("France".into()), ..Default::default() }];
+        let items: Vec<String> = ["France", "Belgique", "Suisse"].iter().map(|s| s.to_string()).collect();
+        for lang in LANGS {
+            let Ok(fonts) = Fonts::load(lang) else { return };
+            let render_view = |v: &View| {
+                let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
+                render(&mut c, &fonts, v);
+                c.to_rgba()
+            };
+            let with_group = render_view(&view(Status::None, lang, 0, 0, &list));
+            let mut no_group_list = list.clone();
+            no_group_list[0].group = None;
+            assert_ne!(with_group, render_view(&view(Status::None, lang, 0, 0, &no_group_list)), "{lang:?}");
+            let mut v = view(Status::None, lang, 3, 0, &list);
+            let plain = render_view(&v);
+            for title in [Str::PickCountry, Str::PickCategory] {
+                assert!(fonts.width(tr(lang, title), 9, true) <= INNER_W - 20, "{lang:?}");
+                v.picker = Some(Picker { title, items: &items, selected: 1 });
+                assert_ne!(render_view(&v), plain, "{lang:?} picker");
+            }
+        }
+    }
+
+    #[test]
+    fn the_picker_scrolls_to_keep_the_selection_visible() {
         let Ok(fonts) = Fonts::load(Lang::En) else { return };
-        let mut on_tv = Canvas::new(SCREEN_W, SCREEN_H, 0);
-        render(&mut on_tv, &fonts, &view(Status::None, Lang::En, 0, 0, &tv, &samples));
-        let mut on_radio = Canvas::new(SCREEN_W, SCREEN_H, 0);
-        render(&mut on_radio, &fonts, &view(Status::None, Lang::En, 2, 0, &tv, &samples));
-        assert_ne!(on_tv.to_rgba(), on_radio.to_rgba());
+        let items: Vec<String> = (0..50).map(|i| format!("Item {i}")).collect();
+        let list: Vec<Entry> = vec![];
+        let shown = ((FOOT_TOP - LIST_TOP) / ROW_H - 1) as usize;
+        for selected in [0usize, shown - 1, shown, 25, 49] {
+            let mut v = view(Status::None, Lang::En, 3, 0, &list);
+            v.picker = Some(Picker { title: Str::PickCountry, items: &items, selected });
+            let mut c = Canvas::new(SCREEN_W, SCREEN_H, 0);
+            render(&mut c, &fonts, &v);
+            let row = (0..shown).find(|&r| c.get(INSET, LIST_TOP + ROW_H + r as i32 * ROW_H) == Some(ACCENT));
+            assert_eq!(row, Some(selected.min(shown - 1)), "selected {selected}");
+        }
     }
 }

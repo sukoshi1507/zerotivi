@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! ZeroTivi: internet TV and radio for the CardputerZero.
 //!
-//!   zerotivi [--lang fr|en|ja|zh] [--demo home|starting|confirm|external|notice|loading|error --png OUT.png]
+//!   zerotivi [--lang fr|en|ja|zh] [--demo home|starting|confirm|external|notice|loading|error|picker --png OUT.png]
 //!
 //! `--demo SCENE --png` renders a screen to a file and exits (no display, no keyboard, no settings read, no network,
-//! no disk cache). `E` switches to the external screen of the display kit (see `ext.rs`). The TV tab asks iptv-org
-//! for the country's list on a worker thread (see `tv.rs`).
+//! no disk cache). `E` switches to the external screen of the display kit (see `ext.rs`). The Browse tab asks iptv-org
+//! for a country's or a category's list on a worker thread (see `tv.rs`); `P` and `G` pick them.
 
 mod app;
+mod content;
 mod ext;
 mod fb;
 mod gh0st;
@@ -15,7 +16,7 @@ mod input;
 mod net;
 mod tv;
 
-use app::{sample_channels, App, Intent};
+use app::{App, Intent};
 use input::{Key, KeyRouter, Keypad, Routed};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -54,12 +55,12 @@ fn main() {
     let demo = args.iter().any(|a| a == "--demo");
     let scene = arg_value(&args, "--demo");
     let status = match scene.as_deref() {
-        None | Some("home" | "loading" | "error") => Status::None,
+        None | Some("home" | "loading" | "error" | "picker") => Status::None,
         Some("starting") => Status::Starting,
         Some("confirm") => Status::Confirm,
         Some("external") => Status::ExternalOn,
         Some("notice") => Status::Notice(Str::NoticeBusy),
-        Some(_) => fail("--demo home|starting|confirm|external|notice|loading|error"),
+        Some(_) => fail("--demo home|starting|confirm|external|notice|loading|error|picker"),
     };
     let png = arg_value(&args, "--png");
     // The demo only draws a screen: it never reads the network or the cache, so it needs an output file.
@@ -74,13 +75,27 @@ fn main() {
         None => Lang::from_code(&std::env::var("LANG").unwrap_or_default()),
     };
     let settings = if capture { Settings::default() } else { load_settings() };
-    // The demo never touches the network or the cache: its TV list is the invented samples, or empty while loading.
-    let channels = if scene.as_deref() == Some("loading") { Vec::new() } else { sample_channels() };
-    let mut app = App::new(lang, settings.arrows, channels);
+    // The demo never touches the network, the cache or the user's files: only the built-in lists.
+    let dir = if capture { None } else { config_dir() };
+    let locale = if capture { None } else { tv::locale_from_env() };
+    let content = content::Content::load(dir.as_deref());
+    let country = tv::country_code(settings.country.as_deref(), locale.as_deref(), lang);
+    let mut app = App::new(lang, settings.arrows, content, &country);
     app.set_status(status);
     match scene.as_deref() {
-        Some("loading") => app.set_loading(true),
-        Some("error") => app.set_notice(Some(Str::NoticeNoNetwork)),
+        Some("loading") => {
+            app.tab = app::Tab::Browse;
+            app.set_loading(true);
+        }
+        Some("error") => {
+            app.tab = app::Tab::Browse;
+            app.set_notice(Some(Str::NoticeNoNetwork));
+        }
+        Some("picker") => {
+            for key in [Key::Tab, Key::Tab, Key::Tab, Key::Char('p'), Key::Down] {
+                app.on_key(key);
+            }
+        }
         _ => {}
     }
     let fonts = Fonts::load(app.lang).unwrap_or_else(|e| fail(&e));
@@ -186,10 +201,6 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
     // The TV list: one worker thread, cancelled on quit, woken through a pipe so the loop never waits on the network.
     let cancel = Arc::new(AtomicBool::new(false));
     let mut tv = tv::Tv::new(Box::new(net::Curl::new(Arc::clone(&cancel))), net::Cache::from_env(), cancel);
-    let country = tv::country_code(settings.country.as_deref(), tv::locale_from_env().as_deref(), app.lang);
-    eprintln!("zerotivi {}: TV list: country={country}", t());
-    app.set_loading(true);
-    tv.load(&country);
     while !app.want_quit && !gh0st::quit_requested() {
         let now = Instant::now();
         match shell.follow(now, &mut keypads, &mut router, Keypad::discover) {
@@ -224,6 +235,17 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                     external.toggle(Instant::now());
                 }
                 Intent::Answer(yes) => external.answer(yes, Instant::now()),
+                Intent::Load(list) => {
+                    eprintln!("zerotivi {}: Browse list: {list:?}", t());
+                    // A country picked by the user is kept for the next start.
+                    if let zerotivi_core::iptv::List::Country(code) = &list {
+                        if settings.country.as_deref() != Some(code) {
+                            settings.country = Some(code.clone());
+                            save_settings(&settings);
+                        }
+                    }
+                    tv.load(&list);
+                }
             }
             sync_settings(&mut settings, &external);
         }

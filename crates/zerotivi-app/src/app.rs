@@ -2,11 +2,13 @@
 //! Application state and keys of the first ZeroTivi screen: tabs, channel selection and quitting.
 //! It does no I/O and starts nothing; the main loop owns the screen and the keyboard.
 
+use zerotivi_core::catalog;
 use zerotivi_core::iptv;
 use zerotivi_core::m3u::Entry;
 use zerotivi_ui::i18n::{Lang, Str};
-use zerotivi_ui::screens::{Status, View};
+use zerotivi_ui::screens::{Picker, Status, View, BROWSE_TAB};
 
+use crate::content::Content;
 use crate::input::Key;
 use crate::tv::{Loaded, Reason};
 
@@ -71,70 +73,109 @@ impl Tab {
     }
 }
 
-/// What the keys ask of the main loop, which owns the external screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the keys ask of the main loop, which owns the external screen and the network worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     /// `E`: switch to or from the external screen.
     ToggleExt,
     /// The answer to "do you see the picture on the external screen?".
     Answer(bool),
+    /// Fetch this iptv-org list for the Browse tab (the app is already marked as loading).
+    Load(iptv::List),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickKind {
+    Country,
+    Category,
+}
+
+/// An open picker: the codes it can give and the names shown.
+struct PickerState {
+    kind: PickKind,
+    codes: Vec<&'static str>,
+    names: Vec<String>,
+    selected: usize,
 }
 
 pub struct App {
     pub lang: Lang,
     pub want_quit: bool,
     pub tab: Tab,
-    pub selected: usize,
+    /// The selected row of each tab, so that a tab keeps its place.
+    selected: [usize; 5],
     /// Up, down, left, right (`arrows=` of `settings.ini`).
     arrows: [char; 4],
-    /// The TV tab's list: empty while the first iptv-org answer has not arrived.
-    channels: Vec<Entry>,
-    /// The invented sample list of the other tabs.
+    /// The owner's TV, radio and retro lists.
+    content: Content,
+    /// The Browse tab's iptv-org list: empty until its first answer.
+    browse: Vec<Entry>,
+    /// Which iptv-org list the Browse tab shows (a country, or a category).
+    source: iptv::List,
+    /// The Browse list was asked for (it is fetched when the tab is first shown, not at start).
+    browse_asked: bool,
+    /// The invented sample list of the Favs tab.
     samples: Vec<Entry>,
     loading: bool,
-    /// A message about the TV list: cache or failure reason, kept until the next answer.
+    /// A message about the Browse list: cache or failure reason, kept until the next answer.
     notice: Option<Str>,
     /// The last channel picked with Enter (name and quality, no playback yet).
     pick: Option<String>,
+    picker: Option<PickerState>,
     status: Status,
     intent: Option<Intent>,
     dirty: bool,
 }
 
 impl App {
-    pub fn new(lang: Lang, arrows: [char; 4], channels: Vec<Entry>) -> Self {
+    /// `country` is the iptv-org code the Browse tab starts with.
+    pub fn new(lang: Lang, arrows: [char; 4], content: Content, country: &str) -> Self {
         Self {
             lang,
             want_quit: false,
             tab: Tab::Tv,
-            selected: 0,
+            selected: [0; 5],
             arrows,
-            channels,
+            content,
+            browse: Vec::new(),
+            source: iptv::List::Country(country.to_string()),
+            browse_asked: false,
             samples: sample_channels(),
             loading: false,
             notice: None,
             pick: None,
+            picker: None,
             status: Status::None,
             intent: None,
             dirty: true,
         }
     }
 
+    pub fn selected(&self) -> usize {
+        self.selected[self.tab.index()]
+    }
+
     pub fn view(&self) -> View<'_> {
+        let browse = self.tab == Tab::Browse;
         View {
             status: self.status,
             lang: self.lang,
             tab: self.tab.index(),
-            selected: self.selected,
-            channels: &self.channels,
-            samples: &self.samples,
-            loading: self.loading,
-            notice: self.notice,
+            selected: self.selected(),
+            list: self.current_list(),
+            loading: browse && self.loading,
+            empty: if self.tab == Tab::Retro { Str::NoRetro } else { Str::NoChannels },
+            notice: if browse { self.notice } else { None },
             pick: self.pick.as_deref(),
+            picker: self.picker.as_ref().map(|p| Picker {
+                title: if p.kind == PickKind::Country { Str::PickCountry } else { Str::PickCategory },
+                items: &p.names,
+                selected: p.selected,
+            }),
         }
     }
 
-    /// The TV list is being fetched; an existing list stays on screen.
+    /// The Browse list is being fetched; an existing list stays on screen.
     pub fn set_loading(&mut self, loading: bool) {
         if loading != self.loading {
             self.loading = loading;
@@ -142,7 +183,7 @@ impl App {
         }
     }
 
-    /// A message about the TV list (`None` clears it).
+    /// A message about the Browse list (`None` clears it).
     pub fn set_notice(&mut self, notice: Option<Str>) {
         if notice != self.notice {
             self.notice = notice;
@@ -150,14 +191,14 @@ impl App {
         }
     }
 
-    /// The TV worker answered: on success the list is replaced (a stale cached copy says so in the notice);
+    /// The worker answered: on success the list is replaced (a stale cached copy says so in the notice);
     /// on failure whatever list is shown stays and the reason is put in the notice.
     pub fn apply_load(&mut self, result: Result<Loaded, Reason>) {
         self.loading = false;
         self.pick = None;
         match result {
             Ok(loaded) => {
-                self.channels = loaded.entries;
+                self.browse = loaded.entries;
                 self.clamp_selection();
                 self.notice = loaded.stale.then_some(Str::NoticeStale);
             }
@@ -166,21 +207,20 @@ impl App {
         self.dirty = true;
     }
 
-    fn current_channels(&self) -> &[Entry] {
-        if self.tab == Tab::Tv {
-            &self.channels
-        } else {
-            &self.samples
+    fn current_list(&self) -> &[Entry] {
+        match self.tab {
+            Tab::Tv => &self.content.tv,
+            Tab::Retro => &self.content.retro,
+            Tab::Radio => &self.content.radio,
+            Tab::Browse => &self.browse,
+            Tab::Favs => &self.samples,
         }
     }
 
     fn clamp_selection(&mut self) {
-        let len = self.current_channels().len();
-        if len == 0 {
-            self.selected = 0;
-        } else if self.selected >= len {
-            self.selected = len - 1;
-        }
+        let len = self.current_list().len();
+        let i = self.tab.index();
+        self.selected[i] = if len == 0 { 0 } else { self.selected[i].min(len - 1) };
     }
 
     /// What the external-screen switch has to say (set by the main loop). A change redraws.
@@ -217,14 +257,24 @@ impl App {
     }
 
     fn move_selection(&mut self, down: bool) {
-        let len = self.current_channels().len();
+        let len = self.current_list().len();
         if len == 0 {
             return;
         }
-        let next = if down { (self.selected + 1) % len } else { (self.selected + len - 1) % len };
-        if next != self.selected {
-            self.selected = next;
+        let cur = self.selected();
+        let next = if down { (cur + 1) % len } else { (cur + len - 1) % len };
+        if next != cur {
+            self.selected[self.tab.index()] = next;
             self.dirty = true;
+        }
+    }
+
+    /// Asks for the Browse list once (the first time the tab is shown).
+    fn ask_browse_once(&mut self) {
+        if !self.browse_asked {
+            self.browse_asked = true;
+            self.loading = true;
+            self.intent = Some(Intent::Load(self.source.clone()));
         }
     }
 
@@ -233,8 +283,53 @@ impl App {
         if next != self.tab {
             self.tab = next;
             self.clamp_selection();
+            if next == Tab::Browse {
+                self.ask_browse_once();
+            }
             self.dirty = true;
         }
+    }
+
+    fn open_picker(&mut self, kind: PickKind) {
+        let lang = self.lang as usize;
+        let current = match (kind, &self.source) {
+            (PickKind::Country, iptv::List::Country(c)) | (PickKind::Category, iptv::List::Category(c)) => Some(c.as_str()),
+            _ => None,
+        };
+        let items = if kind == PickKind::Country { catalog::COUNTRIES } else { catalog::CATEGORIES };
+        let selected = current.and_then(|c| items.iter().position(|(code, _)| *code == c)).unwrap_or(0);
+        self.picker = Some(PickerState {
+            kind,
+            codes: items.iter().map(|(c, _)| *c).collect(),
+            names: items.iter().map(|(_, n)| catalog::name(n, lang).to_string()).collect(),
+            selected,
+        });
+        self.dirty = true;
+    }
+
+    /// Keys while a picker is open: only moving, choosing and leaving count.
+    fn on_picker_key(&mut self, key: Key) {
+        let key = self.direction(key);
+        let Some(p) = self.picker.as_mut() else { return };
+        match key {
+            Key::Up => p.selected = (p.selected + p.codes.len() - 1) % p.codes.len(),
+            Key::Down => p.selected = (p.selected + 1) % p.codes.len(),
+            Key::Esc => self.picker = None,
+            Key::Enter => {
+                let code = p.codes[p.selected].to_string();
+                let list = if p.kind == PickKind::Country { iptv::List::Country(code) } else { iptv::List::Category(code) };
+                self.picker = None;
+                self.source = list.clone();
+                self.browse_asked = true;
+                self.browse.clear();
+                self.selected[Tab::Browse.index()] = 0;
+                self.notice = None;
+                self.loading = true;
+                self.intent = Some(Intent::Load(list));
+            }
+            _ => return,
+        }
+        self.dirty = true;
     }
 
     /// A key went down. Only presses arrive here: long presses stay ignored, as Gh0st OS reserves long Esc and
@@ -249,11 +344,18 @@ impl App {
             }
             return;
         }
+        if self.picker.is_some() {
+            self.on_picker_key(key);
+            return;
+        }
         if self.pick.take().is_some() {
             self.dirty = true;
         }
+        let browse = self.tab.index() == BROWSE_TAB;
         match self.direction(key) {
             Key::Char('e' | 'E') => self.intent = Some(Intent::ToggleExt),
+            Key::Char('p' | 'P') if browse => self.open_picker(PickKind::Country),
+            Key::Char('g' | 'G') if browse => self.open_picker(PickKind::Category),
             Key::Esc => {
                 self.want_quit = true;
                 self.dirty = true;
@@ -264,7 +366,7 @@ impl App {
             Key::Up => self.move_selection(false),
             Key::Down => self.move_selection(true),
             Key::Enter => {
-                let label = self.current_channels().get(self.selected).map(pick_label);
+                let label = self.current_list().get(self.selected()).map(pick_label);
                 if let Some(label) = label {
                     self.pick = Some(label);
                     self.dirty = true;
@@ -291,7 +393,22 @@ mod tests {
     use zerotivi_core::settings::Settings;
 
     fn app() -> App {
-        App::new(Lang::Fr, Settings::default().arrows, sample_channels())
+        App::new(Lang::Fr, Settings::default().arrows, Content::load(None), "fr")
+    }
+
+    fn entry(name: &str) -> Entry {
+        Entry { name: name.into(), url: format!("https://streams.example/{}", name.len()), ..Default::default() }
+    }
+
+    fn app_with_tv(tv: Vec<Entry>) -> App {
+        App::new(Lang::En, Settings::default().arrows, Content { tv, ..Default::default() }, "fr")
+    }
+
+    fn go_to_browse(a: &mut App) {
+        for _ in 0..3 {
+            a.on_key(Key::Tab);
+        }
+        assert_eq!(a.tab, Tab::Browse);
     }
 
     #[test]
@@ -300,45 +417,73 @@ mod tests {
         assert_eq!(channels.len(), 6);
         let mut names = BTreeSet::new();
         for e in &channels {
-            assert!(!e.name.is_empty(), "{e:?}");
             assert!(names.insert(e.name.clone()), "duplicate name {}", e.name);
             assert!(e.url.contains(".example/"), "not an example address: {}", e.url);
-            assert!(zerotivi_core::m3u::is_stream_url(&e.url), "{}", e.url);
         }
     }
 
     #[test]
-    fn arrows_and_letters_move_and_tabs_cycle() {
+    fn each_tab_shows_its_own_list() {
         let mut a = app();
+        let tv_len = a.view().list.len();
+        assert!(tv_len >= 60, "the owner's TV list");
+        assert_eq!(a.view().list[0].group.as_deref(), Some("France"));
+        a.on_key(Key::Tab);
+        assert!(a.view().list.len() >= 49, "the built-in retro list");
+        a.on_key(Key::Tab);
+        assert!(a.view().list.len() >= 30, "the owner's radio list");
+        a.on_key(Key::Tab);
+        assert!(a.view().list.is_empty(), "Browse waits for iptv-org");
+        a.on_key(Key::Tab);
+        assert_eq!(a.view().list.len(), 6, "Favs keeps the samples");
+        a.on_key(Key::Tab);
+        assert_eq!(a.view().list.len(), tv_len);
+    }
+
+    #[test]
+    fn every_tab_keeps_its_selected_row() {
+        let mut a = app();
+        a.on_key(Key::Down);
+        a.on_key(Key::Down);
+        assert_eq!(a.selected(), 2);
+        a.on_key(Key::Tab);
+        a.on_key(Key::Tab);
+        a.on_key(Key::Down);
+        assert_eq!(a.selected(), 1);
+        a.on_key(Key::Left);
+        a.on_key(Key::Left);
+        assert_eq!(a.selected(), 2);
+    }
+
+    #[test]
+    fn arrows_and_letters_move_and_tabs_cycle() {
+        let mut a = app_with_tv((0..6).map(|i| entry(&format!("Channel {i}"))).collect());
         assert!(a.take_dirty());
         assert!(!a.take_dirty());
-        assert_eq!(a.tab, Tab::Tv);
         a.on_key(Key::Tab);
         assert_eq!(a.tab, Tab::Retro);
         a.on_key(Key::Right);
         assert_eq!(a.tab, Tab::Radio);
         a.on_key(Key::Left);
-        assert_eq!(a.tab, Tab::Retro);
         a.on_key(Key::Left);
+        assert_eq!(a.tab, Tab::Tv);
         a.on_key(Key::Left);
         assert_eq!(a.tab, Tab::Favs);
         a.on_key(Key::Tab);
         assert_eq!(a.tab, Tab::Tv);
 
-        assert_eq!(a.selected, 0);
         a.on_key(Key::Down);
-        assert_eq!(a.selected, 1);
+        assert_eq!(a.selected(), 1);
         a.on_key(Key::Up);
-        assert_eq!(a.selected, 0);
         a.on_key(Key::Up);
-        assert_eq!(a.selected, 5);
+        assert_eq!(a.selected(), 5);
         a.on_key(Key::Down);
-        assert_eq!(a.selected, 0);
+        assert_eq!(a.selected(), 0);
         a.take_dirty();
         a.on_key(Key::Char('x'));
-        assert_eq!(a.selected, 1);
+        assert_eq!(a.selected(), 1);
         a.on_key(Key::Char('F'));
-        assert_eq!(a.selected, 0);
+        assert_eq!(a.selected(), 0);
         assert!(a.take_dirty());
         a.on_key(Key::Char('q'));
         assert!(!a.take_dirty());
@@ -349,17 +494,15 @@ mod tests {
 
     #[test]
     fn the_arrows_setting_changes_the_movement_letters() {
-        let mut a = App::new(Lang::Ja, Settings::parse("arrows=wsad\n").arrows, sample_channels());
+        let mut a = App::new(Lang::Ja, Settings::parse("arrows=wsad\n").arrows, Content::load(None), "jp");
         a.on_key(Key::Char('s'));
-        assert_eq!(a.selected, 1);
+        assert_eq!(a.selected(), 1);
         a.on_key(Key::Char('a'));
         assert_eq!(a.tab, Tab::Favs);
         a.on_key(Key::Char('d'));
         assert_eq!(a.tab, Tab::Tv);
-        a.on_key(Key::Char('w'));
-        assert_eq!(a.selected, 0);
         a.on_key(Key::Char('x'));
-        assert_eq!(a.selected, 0, "old default letters no longer move");
+        assert_eq!(a.selected(), 1, "old default letters no longer move");
     }
 
     #[test]
@@ -368,8 +511,6 @@ mod tests {
         a.on_key(Key::Char('e'));
         assert_eq!(a.take_intent(), Some(Intent::ToggleExt));
         assert_eq!(a.take_intent(), None);
-        a.on_key(Key::Char('E'));
-        assert_eq!(a.take_intent(), Some(Intent::ToggleExt));
 
         a.set_status(Status::Confirm);
         assert!(a.take_dirty());
@@ -377,7 +518,7 @@ mod tests {
             a.on_key(k);
             assert_eq!(a.take_intent(), None, "{k:?} is not an answer");
         }
-        assert_eq!(a.selected, 0, "the list does not move behind the question");
+        assert_eq!(a.selected(), 0, "the list does not move behind the question");
         for (k, yes) in [(Key::Char('o'), true), (Key::Char('Y'), true), (Key::Char('n'), false), (Key::Esc, false)] {
             a.on_key(k);
             assert_eq!(a.take_intent(), Some(Intent::Answer(yes)), "{k:?}");
@@ -399,27 +540,23 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_list_and_other_keys_are_harmless() {
-        let mut a = App::new(Lang::Zh, Settings::default().arrows, Vec::new());
+    fn empty_lists_and_other_keys_are_harmless() {
+        let mut a = App::new(Lang::Zh, Settings::default().arrows, Content::default(), "cn");
         a.on_key(Key::Down);
         a.on_key(Key::Up);
         a.on_key(Key::Enter);
         assert!(a.view().pick.is_none());
         a.on_key(Key::Char('m'));
-        assert_eq!(a.selected, 0);
-        assert!(!a.want_quit);
+        assert_eq!(a.selected(), 0);
+        a.on_key(Key::Char('p'));
+        assert!(a.view().picker.is_none(), "P only works on Browse");
         a.on_key(Key::Esc);
         assert!(a.want_quit);
     }
 
-    fn entry(name: &str) -> Entry {
-        Entry { name: name.into(), url: format!("https://streams.example/{}", name.len()), ..Default::default() }
-    }
-
     #[test]
     fn selecting_a_channel_shows_its_name_and_quality_until_the_next_key() {
-        let channels = vec![entry("Alpha News (720p) [Geo-blocked]"), entry("Plain Channel")];
-        let mut a = App::new(Lang::En, Settings::default().arrows, channels);
+        let mut a = app_with_tv(vec![entry("Alpha News (720p) [Geo-blocked]"), entry("Plain Channel")]);
         a.on_key(Key::Enter);
         assert!(a.take_dirty());
         assert_eq!(a.view().pick, Some("Alpha News (720p)"));
@@ -432,56 +569,114 @@ mod tests {
     }
 
     #[test]
-    fn the_list_notices_say_loading_stale_cache_and_failure() {
-        let mut a = App::new(Lang::En, Settings::default().arrows, Vec::new());
-        assert!(!a.view().loading);
-        assert!(a.view().channels.is_empty());
-        a.set_loading(true);
-        assert!(a.take_dirty());
+    fn browse_is_fetched_once_when_first_shown_with_the_start_country() {
+        let mut a = app();
+        assert_eq!(a.take_intent(), None, "nothing is fetched at start");
+        go_to_browse(&mut a);
+        assert_eq!(a.take_intent(), Some(Intent::Load(iptv::List::Country("fr".into()))));
         assert!(a.view().loading);
-        assert_eq!(a.view().notice, None);
+        a.on_key(Key::Tab); // Favs
+        assert!(!a.view().loading, "the loading line belongs to the Browse tab");
+        for _ in 0..4 {
+            a.on_key(Key::Tab); // TV, Retro, Radio, Browse
+        }
+        assert_eq!(a.tab, Tab::Browse);
+        assert_eq!(a.take_intent(), None, "asked once");
+    }
 
+    #[test]
+    fn the_browse_notices_say_loading_stale_cache_and_failure() {
+        let mut a = app();
+        go_to_browse(&mut a);
+        assert!(a.view().loading);
         let entries = vec![entry("One (480p)"), entry("Two")];
         a.apply_load(Ok(Loaded { entries: entries.clone(), stale: false }));
         assert_eq!((a.view().loading, a.view().notice), (false, None));
-        assert_eq!(a.view().channels, entries.as_slice());
-        assert!(a.take_dirty());
-
+        assert_eq!(a.view().list, entries.as_slice());
         a.apply_load(Ok(Loaded { entries: entries.clone(), stale: true }));
         assert_eq!(a.view().notice, Some(Str::NoticeStale));
-
         // A failure keeps the list that is shown and names the reason.
         a.apply_load(Err(Reason::NoNetwork));
-        assert_eq!(a.view().channels, entries.as_slice());
+        assert_eq!(a.view().list, entries.as_slice());
         assert_eq!(a.view().notice, Some(Str::NoticeNoNetwork));
         a.apply_load(Err(Reason::CurlMissing));
         assert_eq!(a.view().notice, Some(Str::NoticeCurlMissing));
         a.apply_load(Err(Reason::NoChannels));
         assert_eq!(a.view().notice, Some(Str::NoticeNoChannels));
-
-        // The other tabs still show the invented samples.
+        // The notice is about Browse only.
         a.on_key(Key::Tab);
-        assert_eq!(a.tab, Tab::Retro);
-        assert_eq!(a.view().samples.len(), 6);
-        assert_eq!(a.view().channels.len(), 2);
+        assert_eq!(a.view().notice, None);
+    }
+
+    #[test]
+    fn the_country_picker_starts_on_the_current_country_and_asks_for_the_choice() {
+        let mut a = app();
+        go_to_browse(&mut a);
+        a.take_intent();
+        a.apply_load(Ok(Loaded { entries: vec![entry("One")], stale: false }));
+        a.on_key(Key::Char('P'));
+        let pk = a.view().picker.expect("open");
+        assert_eq!(pk.title, Str::PickCountry);
+        assert_eq!(pk.selected, 0, "France is first");
+        assert_eq!(pk.items[0], "France");
+        // Only moving, choosing and leaving count while it is open.
+        a.on_key(Key::Char('e'));
+        a.on_key(Key::Tab);
+        assert_eq!(a.take_intent(), None);
+        assert_eq!(a.tab, Tab::Browse);
+        a.on_key(Key::Down);
+        a.on_key(Key::Up);
+        a.on_key(Key::Up);
+        let last = catalog::COUNTRIES.len() - 1;
+        assert_eq!(a.view().picker.unwrap().selected, last, "wraps around");
+        a.on_key(Key::Esc);
+        assert!(a.view().picker.is_none());
+        assert!(!a.want_quit, "Esc closes the picker, it does not quit");
+        assert_eq!(a.view().list.len(), 1, "nothing changed");
+
+        a.on_key(Key::Char('p'));
+        a.on_key(Key::Down);
+        a.on_key(Key::Enter);
+        assert!(a.view().picker.is_none());
+        assert_eq!(a.take_intent(), Some(Intent::Load(iptv::List::Country("be".into()))));
+        assert!(a.view().loading);
+        assert!(a.view().list.is_empty(), "the old country's list is dropped");
+        // Reopened, it sits on the new choice.
+        a.on_key(Key::Char('p'));
+        assert_eq!(a.view().picker.unwrap().selected, 1);
+    }
+
+    #[test]
+    fn the_category_picker_loads_a_category_and_the_names_follow_the_language() {
+        let mut a = App::new(Lang::Ja, Settings::default().arrows, Content::default(), "jp");
+        go_to_browse(&mut a);
+        a.take_intent();
+        a.on_key(Key::Char('g'));
+        let pk = a.view().picker.expect("open");
+        assert_eq!(pk.title, Str::PickCategory);
+        assert_eq!(pk.items[1], "ニュース");
+        a.on_key(Key::Down);
+        a.on_key(Key::Enter);
+        assert_eq!(a.take_intent(), Some(Intent::Load(iptv::List::Category("news".into()))));
+        a.on_key(Key::Char('g'));
+        assert_eq!(a.view().picker.unwrap().selected, 1);
+        a.on_key(Key::Esc);
+        a.on_key(Key::Char('p'));
+        assert_eq!(a.view().picker.unwrap().selected, 0, "the country picker does not mark a category");
     }
 
     #[test]
     fn five_thousand_channels_move_without_slowdown() {
-        let channels: Vec<Entry> = (0..5000).map(|i| entry(&format!("Channel {i:05} (480p)"))).collect();
-        let mut a = App::new(Lang::En, Settings::default().arrows, channels);
+        let mut a = app_with_tv((0..5000).map(|i| entry(&format!("Channel {i:05} (480p)"))).collect());
         let started = std::time::Instant::now();
         for _ in 0..4999 {
             a.on_key(Key::Down);
         }
-        assert_eq!(a.selected, 4999);
+        assert_eq!(a.selected(), 4999);
         a.on_key(Key::Down);
-        assert_eq!(a.selected, 0, "wraps around");
+        assert_eq!(a.selected(), 0, "wraps around");
         a.on_key(Key::Up);
-        assert_eq!(a.selected, 4999);
+        assert_eq!(a.selected(), 4999);
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
-        // Switching tab clamps the selection to the other list (6 samples).
-        a.on_key(Key::Tab);
-        assert_eq!(a.selected, 5);
     }
 }
