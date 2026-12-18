@@ -177,6 +177,13 @@ Les attributs `tvg-id`, `tvg-logo`, `group-title` sont à parser. En-tête : `x-
 
 ## 14. Écran externe (kit ScreenExpansionKit) : service `zerotivi-ext`
 
+> **Correction du 18 déc. 2026 (lecture du journal de l'appareil et du contrat Gh0st OS).** La sandbox refuse `systemctl --user`
+> (« Failed to connect to user scope bus ») et garde les unités utilisateur en lecture seule : démarrer le service par systemd
+> ne marche pas avec l'Isolation. Le contrat dit aussi que le SPI et le GPIO restent accessibles selon les groupes de l'utilisateur,
+> ce que cette section niait (« la sandbox ne peut pas ouvrir spidev/GPIO »). **L'app pilote donc le panneau directement**
+> (`ext::DirectConnect`, mêmes `Session` et `Real` que le service) ; le service et la socket restent, choisis par
+> `ZEROTIVI_EXT_MODE=service`, pour une app hors sandbox. La suite de cette section décrit le service ; lire le « pourquoi un service » avec cette réserve.
+
 Matériel et init : voir `~/Documents/githubsuko/zerostack/ScreenExpansionKit/NOTES.md` (SEK, MIT, v0.1.1). On **ne dépend pas de SEK** et on ne le modifie pas.
 
 ### Matériel (rappel)

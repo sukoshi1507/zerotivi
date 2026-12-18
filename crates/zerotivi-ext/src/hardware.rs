@@ -24,6 +24,17 @@ pub fn sek_is_active() -> bool {
         .unwrap_or(false)
 }
 
+/// A GPIO line or the SPI device that is already taken means another program (ScreenExpansionKit's mirror) owns the port.
+/// The error of the GPIO library keeps only its text, so this reads the text.
+pub fn classify(e: &io::Error) -> HwError {
+    let text = e.to_string();
+    if e.raw_os_error() == Some(16) || text.to_ascii_lowercase().contains("busy") {
+        HwError::Busy(format!("the EXT port is in use: {text}"))
+    } else {
+        HwError::Failed(format!("panel: {text}"))
+    }
+}
+
 pub struct RealDisplay {
     panel: Panel,
 }
@@ -50,7 +61,7 @@ impl Hardware for Real {
             Ok(panel) => Ok(RealDisplay { panel }),
             Err(e) => {
                 let _ = power::set_ext_5v(false);
-                Err(HwError::Failed(format!("panel: {e}")))
+                Err(classify(&e))
             }
         }
     }
@@ -61,5 +72,18 @@ impl Hardware for Real {
         let _ = d.panel.release_lines();
         drop(d);
         let _ = power::set_ext_5v(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_taken_port_is_told_apart_from_a_broken_one() {
+        assert!(matches!(classify(&io::Error::from_raw_os_error(16)), HwError::Busy(_)));
+        assert!(matches!(classify(&io::Error::other("Device or resource busy")), HwError::Busy(_)));
+        assert!(matches!(classify(&io::Error::from_raw_os_error(13)), HwError::Failed(_)));
+        assert!(matches!(classify(&io::Error::other("no such file")), HwError::Failed(_)));
     }
 }

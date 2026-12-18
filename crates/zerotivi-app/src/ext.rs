@@ -5,9 +5,13 @@
 //! screen, shows test bands on the external one and asks the user whether they see them (answer or 10 s timeout: back to
 //! the built-in screen). The built-in screen keeps drawing the whole time. Any failure falls back to it with a short message.
 //!
-//! The panel is owned by the `zerotivi-ext` service, outside the Gh0st OS sandbox (a sandboxed app cannot open the SPI or
-//! GPIO devices); this module is its client. The service is started through a systemd *user* unit that the app writes
-//! itself, as ScreenExpansionKit does (the Store takes system services only).
+//! Two ways to reach the panel, the same code behind both (`zerotivi_ext::session`):
+//! - **direct** (the default): the app opens the SPI, the GPIO lines and the 5 V rail itself. The Gh0st OS sandbox leaves
+//!   them to the user's groups (`spi`, `gpio`), so this works with the app's Isolation on. The panel is initialised on the
+//!   first picture, which takes about a second.
+//! - **service** (`ZEROTIVI_EXT_MODE=service`): the `zerotivi-ext` service owns the panel and the app talks to it on a socket.
+//!   The app starts it through a systemd user unit it writes itself, which only works outside the sandbox (it refuses
+//!   `systemctl --user` and keeps user units read-only).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,8 +19,9 @@ use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use zerotivi_ext::{hardware::Real, session::Session};
 use zerotivi_proto::client::{Client, ClientError};
-use zerotivi_proto::{ErrCode, H as EXT_H, W as EXT_W};
+use zerotivi_proto::{ErrCode, Msg, H as EXT_H, VERSION, W as EXT_W};
 use zerotivi_ui::i18n::Str;
 use zerotivi_ui::screens::Status;
 
@@ -287,6 +292,47 @@ fn map(e: ClientError) -> ExtError {
     match e {
         ClientError::Remote(ErrCode::Busy, text) => ExtError::Busy(text),
         other => ExtError::Other(other.to_string()),
+    }
+}
+
+/// The panel driven in this process: the service's own session logic, called directly instead of through a socket.
+struct DirectLink(Session<Real>);
+
+impl DirectLink {
+    fn ask(&mut self, msg: Msg) -> Result<(), ExtError> {
+        match self.0.handle(msg).0 {
+            Msg::Ok => Ok(()),
+            Msg::Err { code: ErrCode::Busy, text } => Err(ExtError::Busy(text)),
+            Msg::Err { text, .. } => Err(ExtError::Other(text)),
+            other => Err(ExtError::Other(format!("unexpected answer {other:?}"))),
+        }
+    }
+}
+
+impl Link for DirectLink {
+    fn probe(&mut self) -> Result<(), ExtError> {
+        self.ask(Msg::Probe)
+    }
+
+    fn frame(&mut self, y0: u16, rows: u16, data: Vec<u8>) -> Result<(), ExtError> {
+        self.ask(Msg::Frame { y0, rows, data })
+    }
+
+    fn close(self: Box<Self>) {
+        let mut s = self.0;
+        let _ = s.handle(Msg::Blank);
+        let _ = s.handle(Msg::Bye); // puts the panel to sleep, frees the lines, cuts the 5 V
+    }
+}
+
+/// Drives the panel from this process. Nothing is opened until the first picture: failures show up there.
+pub struct DirectConnect;
+
+impl Connect for DirectConnect {
+    fn connect(&mut self) -> Result<Box<dyn Link>, ExtError> {
+        let mut link = DirectLink(Session::new(Real { speed_hz: 50_000_000 }));
+        link.ask(Msg::Hello { version: VERSION, name: "zerotivi".into() })?;
+        Ok(Box::new(link))
     }
 }
 

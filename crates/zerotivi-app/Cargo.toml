@@ -16,5 +16,6 @@ workspace = true
 [dependencies]
 libc = "0.2"
 zerotivi-core = { path = "../zerotivi-core" }
+zerotivi-ext = { path = "../zerotivi-ext" }
 zerotivi-proto = { path = "../zerotivi-proto" }
 zerotivi-ui = { path = "../zerotivi-ui" }

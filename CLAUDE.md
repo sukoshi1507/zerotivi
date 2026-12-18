@@ -15,7 +15,9 @@ kit (EXT header). Plan and decisions: `docs/SPEC.md`. Hardware facts about the e
 - `crates/zerotivi-ui`: canvas, font, style, widgets, `i18n` (fr, en, ja, zh), `screenshot` (PNG for `--png`) and the screens
   (`screens`). Common layer copied from `../ZeroJanKenPon`.
 - `crates/zerotivi-app`: the `zerotivi` binary: `fb`, `input`, `gh0st.rs` (copied, unchanged), `app` (state and keys), `main`.
-  `ext` is the `E` switch (state machine with a fake link in its tests, the real socket client and the systemd user unit).
+  `ext` is the `E` switch: a state machine (tested with a fake link) and two ways to reach the panel, the same session code behind both:
+  **direct** (default: the app opens the SPI, GPIO and the 5 V rail itself, as the sandbox leaves them to the user's groups) or the
+  **service** (`ZEROTIVI_EXT_MODE=service`: socket client of `zerotivi-ext` plus the systemd user unit, only outside the sandbox).
   Today: tabs and a list of six invented sample channels; no media, no network.
 - `packaging/build-deb.sh` builds `dist/ZeroTivi_<version>_rev1_arm64.deb` (both binaries, the `.desktop`, the icon). `packaging/icon.png`
   is a placeholder drawn by `cargo run -p zerotivi-ui --example icon`; replace it with a real family logo (`../zerostack-logos`).
@@ -64,8 +66,9 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
   turned off**, `E` starts `zerotivi-ext` through the user unit the app wrote, the bands appear on the external screen, the question
   appears on the built-in one, and after "yes" the app's screen is on the external screen. With the Isolation **on**, `E` ended with
   "external screen unavailable": the cause was not read (the app's messages go to the Gh0st shell, no journal is readable from `ssh`).
-  **Open: make it work with the Isolation on** (the Store default): the suspects are `systemctl --user`, writing the unit under
-  `~/.config/systemd/user`, and the socket in `$XDG_RUNTIME_DIR`. First, make the app write a log in its own home folder.
+  Cause read in the app's log (rev2): inside the sandbox `systemctl --user start` fails with "Failed to connect to user scope bus"
+  (the Gh0st contract: systemd is refused, user units are read-only). Hence the direct mode; **to check on the device with the
+  Isolation on: that the sandbox really lets the app open `/dev/spidev0.1`, `/dev/gpiochip0` and write the 5 V file**.
 - One try after "yes" showed a white external screen and the app was back on the built-in screen (`output=internal`, `ext_confirmed=1`
   saved); the next try worked. Not explained; the same white as the unexplained `ext_demo` run. If it returns: read the notice
   shown for 4 s on the built-in screen and the log.

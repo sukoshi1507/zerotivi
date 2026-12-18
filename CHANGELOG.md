@@ -16,6 +16,8 @@ Work in progress, not released: the app only shows its home screen and there is 
   then sends every picture there, centred on the 320x240 panel. The built-in screen never goes off. Not tried on a device yet.
 - Checked on a CardputerZero with the Isolation of the app turned off: `E`, the test bands, the question, then the app's screen on the
   external screen. With the Isolation on it says "external screen unavailable" (cause not read yet).
+- The app drives the external panel itself by default (the Gh0st OS sandbox refuses `systemctl --user`, so the service cannot be started
+  from the app with the Isolation on); `ZEROTIVI_EXT_MODE=service` keeps the service path. A taken EXT port is reported as "in use".
 - The app writes its messages (and the errors of `systemctl` and of the socket) to `~/.local/share/zerotivi/zerotivi.log`.
 - `packaging/build-deb.sh`: `ZeroTivi_0.1.0_rev1_arm64.deb` with both binaries, the launcher entry and a provisional icon.
 - `zerotivi-core`: M3U lists, the Retro TV schedule (same programme on every device at the same minute), Internet Archive

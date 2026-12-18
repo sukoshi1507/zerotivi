@@ -136,13 +136,20 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
     }
     let mut router = KeyRouter::default();
     let mut canvas = Canvas::new(SCREEN_W, SCREEN_H, 0);
-    let mut external = match ext::SocketConnect::from_env() {
-        Ok(c) => ext::Ext::new(Box::new(c), settings.ext_confirmed, Instant::now()),
-        Err(e) => {
-            eprintln!("zerotivi: external screen disabled: {e:?}");
-            ext::Ext::new(Box::new(ext::Unavailable), false, Instant::now())
+    let service = std::env::var("ZEROTIVI_EXT_MODE").is_ok_and(|m| m == "service");
+    let connect: Box<dyn ext::Connect> = if service {
+        match ext::SocketConnect::from_env() {
+            Ok(c) => Box::new(c),
+            Err(e) => {
+                eprintln!("zerotivi: external screen disabled: {e:?}");
+                Box::new(ext::Unavailable)
+            }
         }
+    } else {
+        Box::new(ext::DirectConnect)
     };
+    eprintln!("zerotivi: external screen driven {}", if service { "through the zerotivi-ext service" } else { "directly" });
+    let mut external = ext::Ext::new(connect, settings.ext_confirmed, Instant::now());
     if settings.output == Output::External {
         external.start(Instant::now());
         sync_settings(&mut settings, &external);
