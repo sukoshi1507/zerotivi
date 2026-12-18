@@ -29,6 +29,17 @@ pub enum Status {
     Notice(Str),
 }
 
+/// Size the player asks ffmpeg for: the picture area above the footer.
+pub const VIDEO_W: i32 = crate::SCREEN_W;
+pub const VIDEO_H: i32 = FOOT_TOP;
+
+/// The playback screen: the channel name, the player state and the latest raw RGB565LE frame.
+pub struct PlaybackView<'a> {
+    pub name: &'a str,
+    pub state: Str,
+    pub frame: Option<&'a [u8]>,
+}
+
 /// A list the user picks one item from (country, category), drawn over the channel list.
 pub struct Picker<'a> {
     pub title: Str,
@@ -52,6 +63,8 @@ pub struct View<'a> {
     /// A channel picked with Enter: its name and quality (no playback yet).
     pub pick: Option<&'a str>,
     pub picker: Option<Picker<'a>>,
+    /// When set, the playback screen replaces the list.
+    pub play: Option<PlaybackView<'a>>,
 }
 
 fn tab_bar(p: &mut Painter, lang: Lang, active: usize) {
@@ -126,6 +139,10 @@ fn picker_list(p: &mut Painter, lang: Lang, picker: &Picker) {
 
 pub fn render(canvas: &mut Canvas, fonts: &Fonts, view: &View) {
     let mut p = Painter { canvas, fonts };
+    if let Some(play) = &view.play {
+        playback(&mut p, view.lang, play);
+        return;
+    }
     p.rect(0, 0, SCREEN_W, SCREEN_H, BACKGROUND);
     p.frame();
     p.bar("ZeroTivi", tr(view.lang, Str::Subtitle));
@@ -163,6 +180,21 @@ fn notice_bar(p: &mut Painter, lang: Lang, s: Str) {
     p.rect(INSET, FOOT_TOP, INNER_W, FOOT_H, BAR);
     p.rect(INSET, FOOT_TOP, INNER_W, 1, BORDER);
     p.text_centered(tr(lang, s), 9, true, GOLD, INSET, FOOT_TOP + 1, INNER_W, FOOT_H - 1);
+}
+
+/// The playback screen: the picture fills the area above the footer, and the footer line shows the channel
+/// name and the player state.
+fn playback(p: &mut Painter, lang: Lang, play: &PlaybackView) {
+    p.rect(0, 0, SCREEN_W, SCREEN_H, 0);
+    match play.frame {
+        Some(frame) => p.canvas.put_rgb565(0, 0, VIDEO_W, VIDEO_H, frame),
+        None => p.text_centered(tr(lang, play.state), 12, true, DIM, 0, 0, VIDEO_W, VIDEO_H),
+    }
+    p.rect(INSET, FOOT_TOP, INNER_W, FOOT_H, BAR);
+    p.rect(INSET, FOOT_TOP, INNER_W, 1, BORDER);
+    let text = format!("{} · {}", play.name, tr(lang, play.state));
+    let clipped = p.fonts.clip(&text, 9, true, INNER_W - 12);
+    p.text_centered(&clipped, 9, true, GOLD, INSET, FOOT_TOP + 1, INNER_W, FOOT_H - 1);
 }
 
 /// One line of free text (a picked channel) in the footer bar, clipped when too long.
@@ -237,7 +269,19 @@ https://etoiles.example/live.m3u8
 ";
 
     fn view(status: Status, lang: Lang, tab: usize, selected: usize, list: &[Entry]) -> View<'_> {
-        View { status, lang, tab, selected, list, loading: false, empty: Str::NoChannels, notice: None, pick: None, picker: None }
+        View {
+            status,
+            lang,
+            tab,
+            selected,
+            list,
+            loading: false,
+            empty: Str::NoChannels,
+            notice: None,
+            pick: None,
+            picker: None,
+            play: None,
+        }
     }
 
     #[test]

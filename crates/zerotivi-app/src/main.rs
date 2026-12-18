@@ -2,10 +2,13 @@
 //! ZeroTivi: internet TV and radio for the CardputerZero.
 //!
 //!   zerotivi [--lang fr|en|ja|zh] [--demo home|starting|confirm|external|notice|loading|error|picker --png OUT.png]
+//!   zerotivi --ffmpeg-probe
 //!
 //! `--demo SCENE --png` renders a screen to a file and exits (no display, no keyboard, no settings read, no network,
-//! no disk cache). `E` switches to the external screen of the display kit (see `ext.rs`). The Browse tab asks iptv-org
-//! for a country's or a category's list on a worker thread (see `tv.rs`); `P` and `G` pick them.
+//! no disk cache). `--ffmpeg-probe` only checks that `ffmpeg` exists (prints `ffmpeg missing` and exits 1 if not).
+//! `E` switches to the external screen of the display kit (see `ext.rs`). The Browse tab asks iptv-org
+//! for a country's or a category's list on a worker thread (see `tv.rs`); `P` and `G` pick them. Enter plays a
+//! TV, Radio or Browse row through the external `ffmpeg` binary (see `player.rs`); Esc stops playback.
 
 mod app;
 mod content;
@@ -14,6 +17,7 @@ mod fb;
 mod gh0st;
 mod input;
 mod net;
+mod player;
 mod tv;
 
 use app::{App, Intent};
@@ -52,6 +56,16 @@ fn load_settings() -> Settings {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--ffmpeg-probe") {
+        match player::ffmpeg_probe("ffmpeg") {
+            Ok(path) => println!("ffmpeg: {}", path.display()),
+            Err(_) => {
+                println!("ffmpeg missing");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let demo = args.iter().any(|a| a == "--demo");
     let scene = arg_value(&args, "--demo");
     let status = match scene.as_deref() {
@@ -201,6 +215,8 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
     // The TV list: one worker thread, cancelled on quit, woken through a pipe so the loop never waits on the network.
     let cancel = Arc::new(AtomicBool::new(false));
     let mut tv = tv::Tv::new(Box::new(net::Curl::new(Arc::clone(&cancel))), net::Cache::from_env(), cancel);
+    let mut player = player::Player::new(Box::new(player::RealSpawn::new("ffmpeg")));
+    let mut last_play_state = player::State::Stopped;
     while !app.want_quit && !gh0st::quit_requested() {
         let now = Instant::now();
         match shell.follow(now, &mut keypads, &mut router, Keypad::discover) {
@@ -246,8 +262,35 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
                     }
                     tv.load(&list);
                 }
+                Intent::Play { name, url, audio_only } => {
+                    let video = if audio_only {
+                        None
+                    } else {
+                        Some(player::Size { width: screens::VIDEO_W as u32, height: screens::VIDEO_H as u32 })
+                    };
+                    eprintln!("zerotivi {}: play {name} ({})", t(), if audio_only { "audio" } else { "video" });
+                    player.play(&player::Request { url, video, volume: settings.volume });
+                }
+                Intent::StopPlayback => {
+                    eprintln!("zerotivi {}: stop playback", t());
+                    player.stop();
+                }
             }
             sync_settings(&mut settings, &external);
+        }
+        if let Some(frame) = player.poll() {
+            app.set_frame(frame);
+        }
+        let play_state = player.state();
+        if play_state != last_play_state {
+            last_play_state = play_state;
+            match play_state {
+                player::State::Failed(player::Failure::FfmpegMissing) => eprintln!("zerotivi {}: playback: ffmpeg missing", t()),
+                other => eprintln!("zerotivi {}: playback: {other:?}", t()),
+            }
+        }
+        if app.is_playing() {
+            app.set_play_state(play_state);
         }
         if external.tick(now) {
             eprintln!("zerotivi {}: external screen: {:?}", t(), external.status());
@@ -282,16 +325,19 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
         }
         let ext_busy = external.busy();
         let tv_busy = tv.loading();
-        if ext_busy || tv_busy {
+        let play_busy = player.is_active();
+        if ext_busy || tv_busy || play_busy {
             // A request is in a worker: include its wake pipe so the answer is handled at once.
             // Without a pipe (creation failed) poll briefly; when idle the shell's pace still applies.
             let mut fds: Vec<RawFd> = keypads.iter().map(Keypad::fd).collect();
             fds.extend(shell.link.fd());
             let ext_wake = external.wake_fd();
             let tv_wake = tv.wake_fd();
+            let play_wake = player.wake_fd();
             fds.extend(ext_wake);
             fds.extend(tv_wake);
-            let missing_wake = (ext_busy && ext_wake.is_none()) || (tv_busy && tv_wake.is_none());
+            fds.extend(play_wake);
+            let missing_wake = (ext_busy && ext_wake.is_none()) || (tv_busy && tv_wake.is_none()) || (play_busy && play_wake.is_none());
             let poll = if missing_wake { Duration::from_millis(20) } else { Duration::from_millis(200) };
             let poll = external.deadline(now).map_or(poll, |d| d.min(poll));
             gh0st::wait(&fds, poll);
@@ -303,6 +349,7 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
             }
         }
     }
+    player.shutdown();
     tv.shutdown();
     external.shutdown();
     // leave a black screen rather than the last picture
