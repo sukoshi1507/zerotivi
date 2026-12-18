@@ -101,6 +101,10 @@ impl App {
     }
 
     /// What the external-screen switch has to say (set by the main loop). A change redraws.
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
     pub fn set_status(&mut self, status: Status) {
         if status != self.status {
             self.status = status;

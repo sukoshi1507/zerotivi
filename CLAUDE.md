@@ -80,7 +80,9 @@ cargo run -p zerotivi-app -- --demo home --png out.png --lang fr    # one screen
   and 15 s fine. The app now waits for the rest of 5 s (`hardware::MIN_OFF`, `ZEROTIVI_MIN_OFF_MS` to change it) and keeps the time of the
   last cut in `~/.local/share/zerotivi/ext_off_ms`, so a quit and a quick restart are covered. Re-checked in the app (rev4, owner looking, 5 quick and slow `E` in a row): no white screen; the log shows waits of 2 to 5 s before the 5 V
   came back. The UI froze during that wait and the 1 to 6 s panel start; fixed by a worker thread (written by an OpenCode `build` agent, reviewed and
-  tested here, **not yet checked on a device**).
+  tested here, checked on a device (rev5, owner): the arrows answer during a panel start and Esc quits at once, even during a start;
+  the "starting" line was seen once only (the code path looks right; a start without cool-down lasts 1.4 s, so it may have been missed; the log has no
+  times yet, so this stays open).
 - Owner, 2026-12-18: quitting the app with the external screen on turns it off; starting it again turns it on again (`output=external`
   is kept when the app leaves). How the app was quit is not known (not tested: SIGTERM in under 3 s).
 - 2026-12-18 (earlier): the first try started the app from `ssh`: it showed part of the Gh0st launcher and the keys did not reach it. That says

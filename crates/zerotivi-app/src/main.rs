@@ -87,6 +87,12 @@ fn log_path() -> Option<PathBuf> {
     base.map(|b| b.join("zerotivi/zerotivi.log"))
 }
 
+/// Seconds since the app started, for the log lines that say when something happened (`+12.345s`).
+fn t() -> String {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    format!("+{:.3}s", START.get_or_init(Instant::now).elapsed().as_secs_f64())
+}
+
 /// Sends stderr to the log file. Quiet when it cannot (the messages then stay where they were).
 fn log_to_file() {
     use std::os::fd::AsRawFd;
@@ -192,7 +198,7 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
         while let Some(intent) = app.take_intent() {
             match intent {
                 Intent::ToggleExt => {
-                    eprintln!("zerotivi: E pressed, external screen was {:?}", external.phase());
+                    eprintln!("zerotivi {}: E pressed, external screen was {:?}", t(), external.phase());
                     external.toggle(Instant::now());
                 }
                 Intent::Answer(yes) => external.answer(yes, Instant::now()),
@@ -200,10 +206,14 @@ fn run(mut app: App, fonts: &Fonts, mut settings: Settings) {
             sync_settings(&mut settings, &external);
         }
         if external.tick(now) {
-            eprintln!("zerotivi: external screen: {:?}", external.status());
+            eprintln!("zerotivi {}: external screen: {:?}", t(), external.status());
             sync_settings(&mut settings, &external);
         }
-        app.set_status(external.status());
+        let status = external.status();
+        if status == Status::Starting && !matches!(app.status(), Status::Starting) {
+            eprintln!("zerotivi {}: showing the starting line", t());
+        }
+        app.set_status(status);
         if shell.frame(app.take_dirty(), now) {
             screens::render(&mut canvas, fonts, &app.view());
             if let Err(e) = framebuffer.present(&canvas) {
